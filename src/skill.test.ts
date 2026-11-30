@@ -188,9 +188,20 @@ test('fewer re-reviews: code waiting for review blocks dispatch, conversation fi
   assert.ok(work.includes('review and commit them before the user moves on to other work'), 'conversation fixes are committed promptly');
 });
 
-test('MOD-5: a dispatch prompt names what to review and the verify command; it never dictates the verdict or drops changed paths', () => {
+test('test time: sub-agents and the reviewer never run a whole suite; the reviewer flags repeated or heavy new tests; the release audits tests with cto tests', () => {
+  assert.ok(FLOW_SKILL_TEXT.includes("run only your task's acceptance command and the test file you wrote, never a whole test suite"), 'sub-agent prompt');
+  const reviewer = AGENT_FILES['cto-reviewer.md'];
+  assert.ok(reviewer.includes('running a single test file of the changed code). Never run a whole test suite'), 'reviewer runs no whole suite');
+  assert.ok(reviewer.includes('A new test that repeats what an existing test already checks') && reviewer.includes('is a P2.'), 'reviewer flags test bloat');
+  const release = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev release'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
+  assert.ok(release.includes("note each test file's time") && release.includes('`cto tests` has Jev screen every feature test file'), 'release runs the screen');
+  assert.ok(release.includes('nothing is merged, deleted or rewritten until the user picks it'), 'the user decides');
+  assert.ok(release.includes('a test that backs an Acceptance line goes only after that line is changed'), 'Acceptance first');
+});
+
+test('MOD-5: a dispatch prompt names what to review and the acceptance runs; it never dictates the verdict or drops changed paths', () => {
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
-  assert.ok(work.includes('the verify command from `cto brief`'), 'names the verify command');
+  assert.ok(work.includes('and the acceptance commands you ran with their results (the reviewer runs no whole suite, so it is never asked to run the verify command from `cto brief`)'), 'names the acceptance runs, not a whole-suite verify');
   assert.ok(work.includes('never dictates the verdict and never drops a changed path'), 'no verdict, no dropped paths');
 });
 

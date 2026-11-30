@@ -246,6 +246,15 @@ if (args[0] === '--hook' && args[1]) {
     const { brief } = await import('./brief.js');
     console.log(brief(root).join('\n'));
   }
+} else if (args[0] === 'tests') {
+  const root = gitRoot(process.cwd());
+  if (!root) {
+    process.stderr.write(t(lang, 'setup_not_git') + '\n');
+    process.exitCode = 1;
+  } else {
+    const { runTests } = await import('./tests.js');
+    console.log((await runTests(root, lang)).join('\n'));
+  }
 } else if (args[0] === 'index' || args[0] === 'docs') {
   const root = gitRoot(process.cwd());
   if (!root) {

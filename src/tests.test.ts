@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { loadBrain } from './brain.js';
+import { relatedPairs, renderTests, screenTests, specParts, testFiles } from './tests.js';
+
+process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
+process.env.GIT_CONFIG_GLOBAL = join(mkdtempSync(join(tmpdir(), 'cto-gitconfig-')), 'gitconfig');
+writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.OPENROUTER_API_KEY = 'k';
+const ctx = () => ({ brain: loadBrain(mkdtempSync(join(tmpdir(), 'cto-brain-'))), lang: 'en' as const, timeoutMs: 1000, notices: new Set<string>() });
+const noul = (v: number) => ({ type: 'noul', noul: v });
+
+function repo(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'cto-tests-'));
+  for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), text); }
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['add', '-A'], { cwd: root });
+  return root;
+}
+
+test('cto tests: test files get the feature named by a folder; related pairs are same-folder stem plus suffix', () => {
+  const root = repo({
+    'docs/cto_jev/features/chart/SPEC.md': '## Acceptance\n- x\n',
+    'apps/api/test/chart/windows.test.ts': '', 'apps/api/test/chart/windows-hardening.test.ts': '',
+    'apps/api/test/smoke.test.ts': '', 'e2e/chart/flow.spec.ts': '', 'node_modules/x/a.test.js': '', 'src/util.ts': '',
+  });
+  assert.deepEqual(testFiles(root).map((f) => `${f.file}:${f.feature ?? '-'}`).sort(), [
+    'apps/api/test/chart/windows-hardening.test.ts:chart', 'apps/api/test/chart/windows.test.ts:chart', 'apps/api/test/smoke.test.ts:-', 'e2e/chart/flow.spec.ts:chart',
+  ]);
+  assert.deepEqual(relatedPairs(['t/windows.test.ts', 't/windows-hardening.test.ts', 't/window-jobs.test.ts', 'u/windows-x.test.ts', 't/auth.test.ts', 't/authz.test.ts']),
+    [['t/windows.test.ts', 't/windows-hardening.test.ts']], 'not window-jobs (no shared stem), not another folder, not authz');
+});
+
+test('cto tests: a SPEC too big to send keeps its headings and the lines that share words with the test, in SPEC order', () => {
+  const spec = '# x\n## Interface\n- GET /v1/window/next returns the window\n- unrelated route /v1/other\n## Internals\n- GET /v1/window/next inside\n## Acceptance\n- 倒數畫面顯示下一個窗口\n- 付費頁的價格\n';
+  assert.equal(specParts(spec, 'anything', 1000), spec.split('## Internals')[0].replace('# x\n', '') + spec.slice(spec.indexOf('## Acceptance')), 'small: Interface, Constraints, Acceptance whole');
+  const got = specParts(spec, "request('/v1/window/next'); expect('倒數')", 40);
+  assert.deepEqual(got.split('\n'), ['## Interface', '- GET /v1/window/next returns the window', '## Acceptance', '- 倒數畫面顯示下一個窗口']);
+});
+
+test('cto tests: Jev flags untraced files and repeating pairs above the threshold; a failed call is unchecked, never a flag', async () => {
+  const root = repo({
+    'docs/cto_jev/features/chart/SPEC.md': '# chart\n## Interface\n- GET /x\n## Internals\nsecret internals\n## Acceptance\n- shows x\n',
+    'test/chart/windows.test.ts': "it('a')\nAPI_TOKEN=supersecretvalue\n",
+    'test/chart/windows-hardening.test.ts': "it('b')\n",
+    'test/chart/card.test.ts': "it('c')\n",
+    'test/smoke.test.ts': "it('s')\n",
+    'docs/cto_jev/features/today/SPEC.md': '# today\n## Internals\n- only internals\n',
+    'test/today/view.test.ts': "it('t')\n",
+  });
+  const sent: any[] = [];
+  globalThis.fetch = (async (_u: string, init: any) => {
+    const body = JSON.parse(init.body);
+    sent.push(body);
+    // An answer without the asked key (a thrown fetch would cool the provider down and leave every later call unchecked).
+    if (body.state.includes('Test file test/chart/card.test.ts')) return new Response(JSON.stringify({ model: 'jev', answers: {}, usage: { input_tokens: 1, output_tokens: 1 } }));
+    const untraced = body.state.includes('Test file test/chart/windows.test.ts') ? 0.9 : 0.2;
+    return new Response(JSON.stringify({ model: 'jev', answers: body.questions.repeats ? { repeats: noul(0.8) } : { untraced: noul(untraced) }, usage: { input_tokens: 1, output_tokens: 1 } }));
+  }) as any;
+  const r = await screenTests(root, ctx());
+  assert.equal(r.files, 3, 'the smoke test has no feature and today has no Interface, Constraints or Acceptance: neither is sent nor counted');
+  assert.equal(r.pairs, 1);
+  assert.deepEqual(r.flags.map((f) => `${f.kind}:${f.file}${f.other ? `<${f.other}` : ''}`).sort(), [
+    'repeats:test/chart/windows-hardening.test.ts<test/chart/windows.test.ts', 'unchecked:test/chart/card.test.ts', 'untraced:test/chart/windows.test.ts',
+  ]);
+  const spec = sent.find((b) => b.questions.untraced && b.state.includes('windows.test.ts'));
+  assert.ok(spec.state.includes('GET /x') && spec.state.includes('shows x') && !spec.state.includes('secret internals'), 'only Interface, Constraints and Acceptance go');
+  assert.ok(!spec.state.includes('supersecretvalue') && spec.state.includes('[REDACTED'), 'test content is masked');
+  const out = renderTests(r);
+  assert.match(out[0], /3 feature test files, 1 related pairs; Jev flagged 2/);
+  assert.match(out[1], /windows\.test\.ts  tests no SPEC line asks for \(0\.90\)/);
+  assert.ok(out.some((l) => /card\.test\.ts  Jev unavailable; check by hand/.test(l)));
+});
