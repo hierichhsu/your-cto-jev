@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { AGENT_FILES, FLOW_COMMAND_PATH, FLOW_COMMAND_TEXT, FLOW_SKILL_PATH, FLOW_SKILL_TEXT, SKILL_MARK, SKILL_TEXT, syncFlowSkill, syncGuidance } from './skill.js';
+import { AGENT_FILES, FLOW_COMMAND_PATH, FLOW_RULE, FLOW_COMMAND_TEXT, FLOW_SKILL_PATH, FLOW_SKILL_TEXT, SKILL_MARK, SKILL_TEXT, syncFlowSkill, syncGuidance } from './skill.js';
 
 test('the cto skill lists every user-facing command, including the flow ones', () => {
   for (const cmd of ['cto brief', 'cto check', 'cto doctor', 'cto index', 'cto docs']) assert.ok(SKILL_TEXT.includes(`\`${cmd}\``), cmd);
@@ -49,7 +49,7 @@ test('findings below P1 wait for a per-feature cleanup wave, and what its review
   for (const s of ['batched, not chained', 'one review over the whole cleanup and one commit', 'does not become a task', 'Left for the user:', 'parked tasks, finding tasks and tasks blocked on a finding task do not count', 'in any wording']) assert.ok(rules.includes(s), s);
   assert.ok(!rules.includes('no other open task'), 'a parked task or a second finding task never holds the cleanup back');
   assert.ok(work.includes('in English whatever language'), 'one fixed marker to recognise finding tasks by');
-  assert.ok(work.includes("A cleanup wave's review is the exception: its P2s become no task"), 'step 5 does not file cleanup findings as tasks');
+  assert.ok(work.includes("A cleanup wave's review is the exception: its P2s and P3s become no task"), 'step 5 does not file cleanup findings as tasks');
   assert.ok(work.includes('A cleanup wave runs alone'), 'one review never mixes a cleanup with a normal wave');
   const reviewer = AGENT_FILES['cto-reviewer.md'];
   assert.ok(reviewer.includes('names the input or state that produces the wrong result') && reviewer.includes('is not reported'), 'the reviewer drops behaviour findings without a failure case');
@@ -180,17 +180,32 @@ test('fewer re-reviews: code waiting for review blocks dispatch, conversation fi
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
   assert.ok(work.includes('or from fixes made in conversation (add a task line for those, with an acceptance command like any task, and tick it once that passes, in the TASKS.md of the feature whose files they change'), 'conversation fixes are reviewed before new dispatch');
   assert.ok(work.includes("Never dispatch a task of a new wave while a wave's code waits for its review or commit (that wave's own remaining tasks, its reviewer and the P1 fixes of step 5 still run)"), 'no new wave while a review is pending; the wave itself and its review still run');
-  assert.ok(work.includes('Only when `cto check` or a git hook blocks the commit and its fix changes code is the whole change reviewed again.'), 'a blocked commit has a way out');
+  assert.ok(work.includes('Only when `cto check` or a git hook blocks the commit and its fix changes code is the whole change reviewed again;'), 'a blocked commit has a way out');
   assert.ok(work.includes("or `platform`'s when they span several features or none"), 'a conversation fix has a TASKS.md home');
   assert.ok(work.includes('A P2 or P3 is a task (in a cleanup wave, a line under `Left for the user:`), never a fix made now.'), 'cleanup waves keep Left for the user');
   assert.ok(FLOW_SKILL_TEXT.includes('if the tree holds uncommitted code from ticked tasks or from fixes made in conversation (step 1 of `cto-jev work`)'), 'work all checks conversation fixes too');
-  assert.ok(work.includes('A review with no P1 is committed as it stands: change no code between it and the commit'), 'no edits between a clean review and its commit');
+  assert.ok(work.includes('A review with no P1 left to fix (none found, or every one contested or escalated in REVIEW.md) is committed as it stands: change no code between it and the commit'), 'no edits between a clean review and its commit');
   assert.ok(work.includes('review and commit them before the user moves on to other work'), 'conversation fixes are committed promptly');
+  assert.ok(work.includes('give them a task line with an acceptance command as in step 1, then review and commit them'), 'step 6 repeats the task line');
+  assert.ok(work.includes('that review counts toward the three rounds under "Review findings"'), 'a hook-fix re-review counts toward the cap');
+  assert.ok(work.includes('write every P2 and P3 as a task with its severity (`(P2)`, `(P3)`)'), 'step 5 files P3s too');
+  assert.ok(FLOW_RULE.includes('A fix you make in conversation (the user reports a bug) gets a task line with an acceptance command and is reviewed and committed before the user moves on'), 'the always-loaded CLAUDE.md rule, outside any run');
 });
 
-test('MOD-5: a dispatch prompt names what to review and the verify command; it never dictates the verdict or drops changed paths', () => {
+test('test time: sub-agents and the reviewer never run a whole suite; the reviewer flags repeated or heavy new tests; the release audits tests with cto tests', () => {
+  assert.ok(FLOW_SKILL_TEXT.includes("run only your task's acceptance command and the test file you wrote, never a whole test suite"), 'sub-agent prompt');
+  const reviewer = AGENT_FILES['cto-reviewer.md'];
+  assert.ok(reviewer.includes('running a single test file of the changed code). Never run a whole test suite'), 'reviewer runs no whole suite');
+  assert.ok(reviewer.includes('A new test that repeats what an existing test already checks') && reviewer.includes('is a P2.'), 'reviewer flags test bloat');
+  const release = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev release'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
+  assert.ok(release.includes("note each test file's time") && release.includes('`cto tests` has Jev screen every feature test file'), 'release runs the screen');
+  assert.ok(release.includes('nothing is merged, deleted or rewritten until the user picks it'), 'the user decides');
+  assert.ok(release.includes('a test that backs an Acceptance line goes only after that line is changed'), 'Acceptance first');
+});
+
+test('MOD-5: a dispatch prompt names what to review and the acceptance runs; it never dictates the verdict or drops changed paths', () => {
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
-  assert.ok(work.includes('the verify command from `cto brief`'), 'names the verify command');
+  assert.ok(work.includes('and the acceptance commands you ran with their results (the reviewer runs no whole suite, so it is never asked to run the verify command from `cto brief`)'), 'names the acceptance runs, not a whole-suite verify');
   assert.ok(work.includes('never dictates the verdict and never drops a changed path'), 'no verdict, no dropped paths');
 });
 

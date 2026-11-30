@@ -5,7 +5,7 @@ import { freshErrors, loadBrain, loadConfig } from './brain.js';
 import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
 import { displayWidth } from './setupui.js';
-import { BOX } from './turn.js';
+import { BOX, isManualAccept } from './turn.js';
 
 // `cto brief`: what an agent should know before it starts working in this repo. Read by agents (Claude Code gets it
 // at SessionStart), so it is English only and fits on one screen.
@@ -111,7 +111,8 @@ export function flowIssues(root: string): string[] {
     headings(`features/${slug}/SPEC.md`, ['Interface', 'Constraints', 'Internals']);
     headings(`features/${slug}/CONCEPT.md`, ['目的']);
     // An open task accepted end to end or by eye has no scenario to test against without ## Acceptance, so its test gets invented.
-    const userFacing = tasks.some((t) => t.feature === slug && !t.done && /\be2e\b|playwright|cypress|^manual\b/i.test(t.accept ?? ''));
+    // shortcut: `\be2e\b` also counts a unit test named e2e-helpers; keeping `test-e2e` and `e2e-ci` scripts matters more, and a false hit only lists this issue.
+    const userFacing = tasks.some((t) => t.feature === slug && !t.done && (/\be2e\b|playwright|cypress/i.test(t.accept ?? '') || isManualAccept(t.accept)));
     let spec = '';
     try { spec = readFileSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md'), 'utf8'); } catch { /* reported as a missing file above */ }
     if (userFacing && spec && !/^##\s*Acceptance\s*$/m.test(spec)) out.push(`features/${slug}/SPEC.md: open user-facing tasks but no ## Acceptance scenarios to test`);
