@@ -140,6 +140,12 @@ test('flowIssues: open e2e or manual tasks in a feature whose SPEC has no ## Acc
   }
   assert.ok(!issues({ [`${F}/ui/SPEC.md`]: SPEC, [`${F}/ui/TASKS.md`]: tasks('npx playwright test e2e/ui/', 'x') }).includes(ISSUE), 'a done task');
   assert.ok(!issues({ [`${F}/ui/SPEC.md`]: SPEC, [`${F}/ui/TASKS.md`]: tasks('npm test -- ui') }).includes(ISSUE), 'a unit-tested task');
+  for (const accept of ['manual-check.sh', 'bash scripts/manual-check.sh']) {
+    assert.ok(!issues({ [`${F}/ui/SPEC.md`]: SPEC, [`${F}/ui/TASKS.md`]: tasks(accept) }).includes(ISSUE), `not user-facing: ${accept}`);
+  }
+  for (const accept of ['npm run test:e2e', 'npm run test-e2e', 'pnpm e2e-ci', '`manual`: the list @ /ui']) {
+    assert.ok(issues({ [`${F}/ui/SPEC.md`]: SPEC, [`${F}/ui/TASKS.md`]: tasks(accept) }).includes(ISSUE), `user-facing: ${accept}`);
+  }
   assert.ok(!issues({ [`${F}/ui/SPEC.md`]: `${SPEC}## Acceptance\n- a scenario\n`, [`${F}/ui/TASKS.md`]: tasks('npx playwright test e2e/ui/') }).includes(ISSUE), 'a SPEC with scenarios');
 });
 

@@ -94,7 +94,7 @@ export async function screenTests(root: string, ctx: EvalCtx): Promise<{ flags: 
   let screened = 0;
   for (const { file, feature } of all) {
     if (!feature) continue;
-    const test = clip(read(root, file));
+    const test = clip(maskSensitiveState(read(root, file))); // mask before clipping: a key cut at the clip point no longer matches its pattern
     const spec = specParts(read(root, `${FLOW_DIR}/features/${feature}/SPEC.md`), test);
     // Headings alone (no section, or a big SPEC with no line sharing a word with the test): Jev would judge an empty SPEC.
     if (!spec.split('\n').some((l) => l.trim() && !l.startsWith('## '))) continue;
@@ -106,7 +106,7 @@ export async function screenTests(root: string, ctx: EvalCtx): Promise<{ flags: 
   }
   const pairs = relatedPairs(all.map((f) => f.file));
   for (const [a, b] of pairs) {
-    const state = maskSensitiveState(`First test file ${a}:\n${clip(read(root, a))}\n\nSecond test file ${b}:\n${clip(read(root, b))}`);
+    const state = maskSensitiveState(`First test file ${a}:\n${clip(maskSensitiveState(read(root, a)))}\n\nSecond test file ${b}:\n${clip(maskSensitiveState(read(root, b)))}`);
     const p = noul(await evaluate({ state, questions: REPEATS }, ctx).catch(() => null), 'repeats');
     if (Number.isNaN(p)) flags.push({ file: b, kind: 'unchecked', score: 0, other: a });
     else if (p >= REPEATS_MIN) flags.push({ file: b, kind: 'repeats', score: p, other: a });

@@ -76,3 +76,24 @@ test('cto tests: Jev flags untraced files and repeating pairs above the threshol
   assert.match(out[1], /windows\.test\.ts  tests no SPEC line asks for \(0\.90\)/);
   assert.ok(out.some((l) => /card\.test\.ts  Jev unavailable; check by hand/.test(l)));
 });
+
+test('cto tests: a private key cut at the clip point is masked before the cut, so no part of it reaches Jev', async () => {
+  const key = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCsecretkeybody\n-----END PRIVATE KEY-----\n';
+  // clip cuts a 34,900-char file once, at 0.8 × 34,900 = 27,920 chars (6,980 tokens): 39 chars into a key that starts at
+  // 27,881, so clipping first would send BEGIN and part of the body with no END line for the mask to match.
+  const file = (c: string) => `${c.repeat(27_880)}\n${key}${c.repeat(34_900 - 27_881 - key.length)}`;
+  const root = repo({
+    'docs/cto_jev/features/chart/SPEC.md': '## Acceptance\n- x\n',
+    'test/chart/a.test.ts': file('x'),
+    'test/chart/a-more.test.ts': file('y'),
+  });
+  const sent: string[] = [];
+  globalThis.fetch = (async (_u: string, init: any) => {
+    const body = JSON.parse(init.body);
+    sent.push(body.state);
+    return new Response(JSON.stringify({ model: 'jev', answers: body.questions.repeats ? { repeats: noul(0.1) } : { untraced: noul(0.1) }, usage: { input_tokens: 1, output_tokens: 1 } }));
+  }) as any;
+  await screenTests(root, ctx());
+  assert.equal(sent.length, 3, 'two files and one pair');
+  for (const s of sent) assert.ok(!s.includes('BEGIN PRIVATE KEY') && !s.includes('secretkeybody'), 'no part of the key');
+});
