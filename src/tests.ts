@@ -16,7 +16,7 @@ const UNTRACED_MIN = 0.6;
 const REPEATS_MIN = 0.6;
 const PART_TOKENS = 7000; // a test file; two of them for a pair
 const SPEC_TOKENS = 12000; // with a test file, inside Jev's 24k chunk
-const TEST_FILE = /\.(test|spec|cy)\.[cm]?[jt]sx?$/;
+export const TEST_FILE = /\.(test|spec|cy)\.[cm]?[jt]sx?$/;
 
 const UNTRACED: Record<'untraced', JevQuestion> = {
   untraced: { type: 'noul', instructions: 'Do several tests in this test file check behaviour that no line of this SPEC (Interface, Constraints, Acceptance) asks for?' },

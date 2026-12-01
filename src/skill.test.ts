@@ -236,3 +236,12 @@ test('README rows: cto-jev work reviews the whole change again with cto-reviewer
   assert.ok(work.includes('the whole change reviewed again by `cto-reviewer`'));
   assert.ok(all.includes('then hands over to `cto-jev release`, never merges'));
 });
+
+test('stage prototype: the skill keeps tests light until the user can walk the main path; the reviewer is told and drops missing-test findings', () => {
+  const stage = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## Stage'), FLOW_SKILL_TEXT.indexOf('## cto-jev work'));
+  assert.ok(stage.includes('"stage": "prototype"') && stage.includes('without it the stage is `build`'));
+  assert.ok(stage.includes('Write no end-to-end harness') && stage.includes('becomes a `platform` task for the build stage'));
+  assert.ok(stage.includes('"switch to build?"') && stage.includes('The user decides'));
+  assert.ok(FLOW_SKILL_TEXT.includes('names the wave\'s task ids, `stage: prototype` when brief shows it'));
+  assert.ok(AGENT_FILES['cto-reviewer.md'].includes('If the prompt says `stage: prototype`, a missing or thin test is no finding at all'));
+});

@@ -194,6 +194,7 @@ export function brief(root: string, now = Date.now()): string[] {
   const test = cfg.test_command.trim() || detectTestCommand(root);
   L.push(`Verify with   ${test || '(unknown: set test_command in .cto.json)'}${test && !cfg.test_command.trim() ? '   (detected; pin it as test_command in .cto.json)' : ''}`);
 
+  if (cfg.stage === 'prototype') L.push('Stage         prototype: get the main path running for the user; tests stay light (see Stage in the cto-jev skill)');
   L.push(...flowLines(root));
   const plans = openPlanItems(root);
   if (plans.length) {

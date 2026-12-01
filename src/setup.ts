@@ -9,6 +9,7 @@ import { MODEL_KEYS, MSG, advisorOf, agentsDir, applyModels, clearScope, driftCh
 import { AGENT_FILES, FLOW_COMMAND_PATH, FLOW_SKILL_PATH, SKILL_MARK, guidancePaths, syncFlowSkill, syncGuidance } from './skill.js';
 import { findConflicts } from './conflicts.js';
 import { FLOW_DIR } from './flow.js';
+import { TEST_FILE } from './tests.js';
 
 const START = '# >>> YOUR CTO JEV START >>>';
 const END = '# <<< YOUR CTO JEV END <<<';
@@ -440,7 +441,11 @@ export function setup(cwd: string, lang: Lang, opts: SetupOptions = {}): { code:
   let goal = '';
   if (!existsSync(cfgPath)) {
     // Thresholds are left out on purpose: the package defaults apply and improve with each release. Add only overrides.
-    writeFileSync(cfgPath, JSON.stringify({ sprint_goal: '', thresholds: {} }, null, 2) + '\n');
+    // A new project starts as a prototype (CONCEPT: 專案分兩個階段). New = flow on and no tracked test file yet.
+    let tracked: string[] = [];
+    try { tracked = git(root, 'ls-files', '-z').split('\0'); } catch { /* not a git repo yet: nothing tracked */ }
+    const fresh = flow && !tracked.some((f) => TEST_FILE.test(f));
+    writeFileSync(cfgPath, JSON.stringify({ sprint_goal: '', ...(fresh ? { stage: 'prototype' } : {}), thresholds: {} }, null, 2) + '\n');
     lines.push(t(lang, 'setup_config'));
   } else {
     try { goal = JSON.parse(readFileSync(cfgPath, 'utf8')).sprint_goal ?? ''; } catch { /* keep empty */ }

@@ -99,6 +99,13 @@ test('brief without docs/cto_jev/features has no flow section; an empty flow ask
   assert.ok(!empty.includes('Blocked'));
 });
 
+test('brief shows Stage only for a prototype; a missing or unknown stage is build', () => {
+  const stage = (cfg: string) => brief(repo({ '.cto.json': cfg })).find((l) => l.startsWith('Stage'));
+  assert.match(stage('{"stage":"prototype"}') ?? '', /^Stage {9}prototype: get the main path running/);
+  assert.equal(stage('{}'), undefined);
+  assert.equal(stage('{"stage":"Prototype"}'), undefined);
+});
+
 const F = 'docs/cto_jev/features';
 const SPEC = 'Status: approved\n## Interface\n## Constraints\n## Internals\n';
 const CONCEPT = 'Status: approved\n## 目的\nWhy\n';
