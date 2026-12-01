@@ -229,6 +229,13 @@ test('a work-all branch in a main-only repo is released by reviewing git diff ma
   assert.ok(FLOW_SKILL_TEXT.includes('| `main` only, no `work-all` branch |'), 'the first row names no work-all branch');
 });
 
+test('after the user merges a release, merged local branches go, the release, integration and deploy branches stay; the remote one goes if the host left it', () => {
+  const after = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('**After the user merges:**'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
+  assert.ok(after.includes('`git branch --merged <release branch>`') && after.includes('except the release branch, the integration branch and the deploy branches'));
+  assert.ok(after.includes('`git branch -d`, which refuses an unmerged one'));
+  assert.ok(after.includes('"Automatically delete head branches"') && after.includes('"turn it on?"'));
+});
+
 test('README rows: cto-jev work reviews the whole change again with cto-reviewer; work all hands over to release and never merges', () => {
   const rows = readFileSync(join(import.meta.dirname, '..', 'README.md'), 'utf8').split('\n');
   const work = rows.find((l) => l.startsWith('| `cto-jev work` |')) ?? '';

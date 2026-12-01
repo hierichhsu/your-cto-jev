@@ -367,6 +367,8 @@ Whatever the row, one rule holds: the branch that reaches users receives nothing
 
 **Stop:** before the merge, with the P1/P2/P3 lists in front of the user.
 
+**After the user merges:** \`git fetch --prune\`, then delete every local branch that \`git branch --merged <release branch>\` lists, except the release branch, the integration branch and the deploy branches (\`git branch -d\`, which refuses an unmerged one). On the remote, delete the merged feature or \`work-all\` branch only if the host did not already (on GitHub, the repo setting "Automatically delete head branches" does it; if it is off, put "turn it on?" in your report).
+
 ## cto-jev docs
 
 **When:** the user says "cto-jev docs", before opening a feature, or when the user asks to tidy the repo.
