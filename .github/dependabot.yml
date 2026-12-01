@@ -1,13 +1,20 @@
 # Actions are pinned to full commit SHAs (a tag like v5 can be moved to other code). Dependabot proposes upgrades
 # as pull requests, so a new version is reviewed before the release pipeline runs it.
+# One grouped PR per ecosystem: separate npm PRs all touch package-lock.json and conflict once one is merged.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      npm:
+        patterns: ["*"]
