@@ -50,6 +50,9 @@ export function hasEarlyExit(content: string): boolean {
   return /^\s*exit\s+0\b/m.test(removeBlock(content));
 }
 
+// Test file names outside JS/TS, so a mature Python, Go, Ruby, JVM, .NET or Rust repo is not taken for a new project.
+const ANY_LANG_TEST = /(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go)|[^/]*_spec\.rb|[^/]*Tests?\.(java|kt|cs)|tests\/[^/]*\.rs)$/;
+
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
 /**
@@ -444,7 +447,7 @@ export function setup(cwd: string, lang: Lang, opts: SetupOptions = {}): { code:
     // A new project starts as a prototype (CONCEPT: 專案分兩個階段). New = flow on and no tracked test file yet.
     let tracked: string[] = [];
     try { tracked = git(root, 'ls-files', '-z').split('\0'); } catch { /* not a git repo yet: nothing tracked */ }
-    const fresh = flow && !tracked.some((f) => TEST_FILE.test(f));
+    const fresh = flow && !tracked.some((f) => TEST_FILE.test(f) || ANY_LANG_TEST.test(f));
     writeFileSync(cfgPath, JSON.stringify({ sprint_goal: '', ...(fresh ? { stage: 'prototype' } : {}), thresholds: {} }, null, 2) + '\n');
     lines.push(t(lang, 'setup_config'));
   } else {

@@ -793,6 +793,21 @@ test('review fixes 2: empty provider pick means none; setup is additive unless e
   execFileSync('git', ['add', '-A'], { cwd: grown });
   setup(grown, 'en', { agents: [], flow: true });
   assert.equal(JSON.parse(readFileSync(join(grown, '.cto.json'), 'utf8')).stage, undefined, 'a repo that already tracks tests is build');
+  for (const f of ['tests/test_api.py', 'pkg/api_test.go', 'spec/user_spec.rb', 'src/test/java/UserTest.java', 'tests/cli.rs']) {
+    const r = tmp();
+    execFileSync('git', ['init', '-q'], { cwd: r });
+    mkdirSync(dirname(join(r, f)), { recursive: true });
+    writeFileSync(join(r, f), '');
+    execFileSync('git', ['add', '-A'], { cwd: r });
+    setup(r, 'en', { agents: [], flow: true });
+    assert.equal(JSON.parse(readFileSync(join(r, '.cto.json'), 'utf8')).stage, undefined, `${f} is a test: build`);
+  }
+  const docsOnly = tmp();
+  execFileSync('git', ['init', '-q'], { cwd: docsOnly });
+  writeFileSync(join(docsOnly, 'latest.py'), '');
+  execFileSync('git', ['add', '-A'], { cwd: docsOnly });
+  setup(docsOnly, 'en', { agents: [], flow: true });
+  assert.equal(JSON.parse(readFileSync(join(docsOnly, '.cto.json'), 'utf8')).stage, 'prototype', 'a file that only ends in "test" letters is no test');
   assert.ok(setSprintGoal(fresh, 'ship billing'));
   assert.equal(JSON.parse(readFileSync(join(fresh, '.cto.json'), 'utf8')).sprint_goal, 'ship billing');
   writeFileSync(join(fresh, '.cto.json'), '{ "thresholds": { "credential_leak": 0.3 }, }');

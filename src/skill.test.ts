@@ -231,10 +231,12 @@ test('a work-all branch in a main-only repo is released by reviewing git diff ma
 
 test('after the user merges a release, merged local branches go, the release, integration and deploy branches stay; the remote one goes if the host left it', () => {
   const after = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('**After the user merges:**'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
-  assert.ok(after.includes('`git branch --merged <release branch>`') && after.includes('except the release branch, the integration branch and the deploy branches'));
+  assert.ok(after.includes('never the release branch, the integration branch or the deploy branches'));
   const pull = after.indexOf('`git checkout <release branch>` and `git pull`');
-  assert.ok(pull >= 0 && pull < after.indexOf('`git branch --merged'), 'the release branch is pulled before merged branches are listed');
-  assert.ok(after.includes('`git branch -d`, which refuses an unmerged one'));
+  assert.ok(pull >= 0 && pull < after.indexOf('`gh pr list --state merged'), 'the release branch is pulled before merged branches are listed');
+  assert.ok(after.includes('whose local tip is still that `headRefOid`') && after.includes('a squash or rebase merge leaves commits `git branch -d` does not recognise'), 'squash and rebase merges, without losing later local commits');
+  assert.ok(after.includes('A branch with no merged PR (one just created and not yet committed to) stays'));
+  assert.ok(after.startsWith('**After the user merges:** if the tree has uncommitted changes, skip this and say so in your report; never stash or discard them'), 'a dirty tree');
   assert.ok(after.includes('"Automatically delete head branches"') && after.includes('"turn it on?"'));
 });
 
@@ -252,5 +254,5 @@ test('stage prototype: the skill keeps tests light until the user can walk the m
   assert.ok(stage.includes('Write no end-to-end harness') && stage.includes('becomes a `platform` task for the build stage'));
   assert.ok(stage.includes('"switch to build?"') && stage.includes('The user decides'));
   assert.ok(FLOW_SKILL_TEXT.includes('names the wave\'s task ids, `stage: prototype` when brief shows it'));
-  assert.ok(AGENT_FILES['cto-reviewer.md'].includes('If the prompt says `stage: prototype`, a missing or thin test is no finding at all'));
+  assert.ok(AGENT_FILES['cto-reviewer.md'].includes('If the prompt says `stage: prototype`, a missing or thin test is no finding at all') && AGENT_FILES['cto-reviewer.md'].includes('a test that is there must not pass on broken behavior'), 'thin is fine, a test that passes on broken behavior is not');
 });

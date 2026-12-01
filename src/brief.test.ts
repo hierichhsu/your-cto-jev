@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { loadConfig } from './brain.js';
 import { brief, flowIssues } from './brief.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
@@ -104,6 +105,11 @@ test('brief shows Stage only for a prototype; a missing or unknown stage is buil
   assert.match(stage('{"stage":"prototype"}') ?? '', /^Stage {9}prototype: get the main path running/);
   assert.equal(stage('{}'), undefined);
   assert.equal(stage('{"stage":"Prototype"}'), undefined);
+  const root = mkdtempSync(join(tmpdir(), 'cto-stage-'));
+  for (const [raw, want] of [['{"stage":"prototype"}', 'prototype'], ['{"stage":"build"}', 'build'], ['{}', 'build'], ['{"stage":1}', 'build'], ['{"stage":null}', 'build'], ['not json', 'build']] as const) {
+    writeFileSync(join(root, '.cto.json'), raw);
+    assert.equal(loadConfig(root).stage, want, raw);
+  }
 });
 
 const F = 'docs/cto_jev/features';
