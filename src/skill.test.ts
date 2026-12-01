@@ -229,10 +229,26 @@ test('a work-all branch in a main-only repo is released by reviewing git diff ma
   assert.ok(FLOW_SKILL_TEXT.includes('| `main` only, no `work-all` branch |'), 'the first row names no work-all branch');
 });
 
+test('after the user merges a release, merged local branches go, the release, integration and deploy branches stay; the remote one goes if the host left it', () => {
+  const after = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('**After the user merges:**'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
+  assert.ok(after.includes('`git branch --merged <release branch>`') && after.includes('except the release branch, the integration branch and the deploy branches'));
+  assert.ok(after.includes('`git branch -d`, which refuses an unmerged one'));
+  assert.ok(after.includes('"Automatically delete head branches"') && after.includes('"turn it on?"'));
+});
+
 test('README rows: cto-jev work reviews the whole change again with cto-reviewer; work all hands over to release and never merges', () => {
   const rows = readFileSync(join(import.meta.dirname, '..', 'README.md'), 'utf8').split('\n');
   const work = rows.find((l) => l.startsWith('| `cto-jev work` |')) ?? '';
   const all = rows.find((l) => l.startsWith('| `cto-jev work all` |')) ?? '';
   assert.ok(work.includes('the whole change reviewed again by `cto-reviewer`'));
   assert.ok(all.includes('then hands over to `cto-jev release`, never merges'));
+});
+
+test('stage prototype: the skill keeps tests light until the user can walk the main path; the reviewer is told and drops missing-test findings', () => {
+  const stage = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## Stage'), FLOW_SKILL_TEXT.indexOf('## cto-jev work'));
+  assert.ok(stage.includes('"stage": "prototype"') && stage.includes('without it the stage is `build`'));
+  assert.ok(stage.includes('Write no end-to-end harness') && stage.includes('becomes a `platform` task for the build stage'));
+  assert.ok(stage.includes('"switch to build?"') && stage.includes('The user decides'));
+  assert.ok(FLOW_SKILL_TEXT.includes('names the wave\'s task ids, `stage: prototype` when brief shows it'));
+  assert.ok(AGENT_FILES['cto-reviewer.md'].includes('If the prompt says `stage: prototype`, a missing or thin test is no finding at all'));
 });
