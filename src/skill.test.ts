@@ -232,6 +232,8 @@ test('a work-all branch in a main-only repo is released by reviewing git diff ma
 test('after the user merges a release, merged local branches go, the release, integration and deploy branches stay; the remote one goes if the host left it', () => {
   const after = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('**After the user merges:**'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
   assert.ok(after.includes('`git branch --merged <release branch>`') && after.includes('except the release branch, the integration branch and the deploy branches'));
+  const pull = after.indexOf('`git checkout <release branch>` and `git pull`');
+  assert.ok(pull >= 0 && pull < after.indexOf('`git branch --merged'), 'the release branch is pulled before merged branches are listed');
   assert.ok(after.includes('`git branch -d`, which refuses an unmerged one'));
   assert.ok(after.includes('"Automatically delete head branches"') && after.includes('"turn it on?"'));
 });
