@@ -101,6 +101,11 @@ test('prompt: names plus a yes sign only the named drafts, without Jev; an unkno
   assert.match(read(all, `${X}/CONCEPT.md`), /Status: approved/);
   assert.match(read(all, P), /^Status: approved\r\n/);
   assert.equal(calls, 0);
+  const allZh = repo();
+  await prompt(allZh, [human('write'), said(REVIEW)], '全部 ok');
+  assert.match(read(allZh, `${X}/CONCEPT.md`), /Status: approved/);
+  assert.match(read(allZh, P), /^Status: approved\r\n/);
+  assert.equal(calls, 0, '全部 ok signs every listed draft without Jev');
 
   jev(0.1);
   const other = repo();
