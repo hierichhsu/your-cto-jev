@@ -1350,7 +1350,8 @@ function revertSelfSigned(root: string, sessionId: string | undefined): string[]
 const YES = String.raw`(?:ok(?:ay)?|好(?:的|啊)?|可以|同意|沒問題|簽(?:核)?|lgtm|yes|👍|go ahead)`;
 const END = String.raw`[\s!！.。~]*`;
 const SHORT_YES = new RegExp(`^${YES}${END}$`, 'iu');
-const LEADING_YES = new RegExp(`^${YES}(?![a-z])`, 'iu');
+// The yes word must end at a separator: "好像少了一個欄位" opens with 好 but is no yes.
+const LEADING_YES = new RegExp(`^${YES}(?=[\\s,，、.。!！~;；:：]|$)`, 'iu');
 const NAMED_YES = [new RegExp(`^(.+?)[\\s,，、]*${YES}${END}$`, 'iu'), new RegExp(`^${YES}[\\s,，、]+(.+?)${END}$`, 'iu')];
 const docName = (f: string) => (f.endsWith('/CONCEPT.md') ? f.split('/').at(-2)! : f.split('/').at(-1)!.replace(/\.md$/, '')).toLowerCase();
 // Alone, "all" and "全部" mean every listed draft ("ok all"). "都" is only filler next to names ("imports 跟 catalog 都 ok"):

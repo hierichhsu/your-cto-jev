@@ -270,8 +270,10 @@ test('stage prototype: the skill keeps tests light until the user can walk the m
   assert.ok(stage.includes('"stage": "prototype"') && stage.includes('without it the stage is `build`'));
   assert.ok(stage.includes('Write no end-to-end harness') && stage.includes('becomes a `platform` task for the build stage'));
   assert.ok(stage.includes('"switch to build?"') && stage.includes('The user decides'));
-  assert.ok(stage.includes('P2s and P3s become no task') && stage.includes('There are no cleanup waves') && stage.includes('never dispatch a finding task below P1'), 'prototype parks findings below P1');
-  assert.ok(stage.includes('suites run only in the release') && stage.includes('into finding tasks'), 'whole suites at release only; switching to build turns the noted findings into tasks');
+  assert.ok(stage.includes('P2s and P3s become no task') && stage.includes('There are no cleanup waves') && stage.includes('never dispatch a finding task (as defined under "Review findings") marked'), 'prototype parks findings below P1, old-style finding tasks included');
+  assert.ok(stage.includes('The pre-sign-off docs review of `cto-jev init` and `feature` is not one of these: it still fixes P1 and P2'), 'the pre-sign-off docs review keeps fixing P2');
+  assert.ok(stage.includes('suites run only in the release') && stage.includes('This overrides step 4 of `cto-jev work`'), 'whole suites at release only, over step 4');
+  assert.ok(stage.includes('turn the `Left for the user (prototype):` items') && stage.includes('other `Left for the user:` items stay as they are'), 'switching to build turns only the prototype notes into tasks');
   assert.ok(FLOW_SKILL_TEXT.includes('names the wave\'s task ids, `stage: prototype` when brief shows it'));
   assert.ok(AGENT_FILES['cto-reviewer.md'].includes('If the prompt says `stage: prototype`, a missing or thin test is no finding at all') && AGENT_FILES['cto-reviewer.md'].includes('a test that is there must not pass on broken behavior'), 'thin is fine, a test that passes on broken behavior is not');
 });

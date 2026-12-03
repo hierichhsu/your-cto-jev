@@ -118,15 +118,17 @@ test('prompt: names plus a yes sign only the named drafts, without Jev; an unkno
   const bare = await prompt(other, [human('write'), said(REVIEW)], '都可以');
   assert.equal(calls, 2, 'a bare 都可以 may answer another question: Jev reads the whole message');
   assert.deepEqual(bare, { code: 0, stderr: [] }, 'a reply that does not open with a yes stays silent when Jev says no');
+  assert.deepEqual(await prompt(other, [human('write'), said(REVIEW)], '好像少了一個欄位'), { code: 0, stderr: [] }, '好像 is no yes: silent when Jev says no');
+  assert.equal(calls, 3);
   assert.match(read(other, P), /Status: Draft/, 'Jev said no: nothing signed');
   const more = await prompt(other, [human('write'), said(REVIEW)], 'ok all, 另外 CI 一直紅');
-  assert.equal(calls, 3, 'ok all followed by another topic is for Jev to judge');
+  assert.equal(calls, 4, 'ok all followed by another topic is for Jev to judge');
   assert.match(JSON.parse(more.stdout!).systemMessage, /沒有簽核：這則回覆不只是同意/, 'Jev said no to a reply that opens with a yes: the user is told');
   assert.match(read(other, P), /Status: Draft/);
   mkdirSync(join(other, FLOW_DIR, 'features', 'product'));
   writeFileSync(join(other, FLOW_DIR, 'features', 'product', 'CONCEPT.md'), '# p\n\nStatus: draft\n');
   await prompt(other, [human('write'), said(`Review: ${P}, ${FLOW_DIR}/features/product/CONCEPT.md`)], 'product ok');
-  assert.equal(calls, 4, 'a name matching two listed docs is for Jev to judge');
+  assert.equal(calls, 5, 'a name matching two listed docs is for Jev to judge');
   assert.match(read(other, `${FLOW_DIR}/features/product/CONCEPT.md`), /Status: draft/);
 });
 
