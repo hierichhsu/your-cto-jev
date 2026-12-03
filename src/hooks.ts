@@ -103,7 +103,9 @@ export const Q = {
       'Does the user\'s reply agree to all of the listed documents, without asking for any change and without agreeing to only some of them? ' +
       'Agreement: a plain yes such as 好, 可以, ok, lgtm, 👍, "go ahead", "可以開始", including typos that still mean yes. ' +
       'Not agreement: a question, a change request (even with a yes, like "好，但 X 改一下"), agreeing to only some documents, ' +
-      'asking for something else first, or talking about something unrelated.',
+      'asking for something else first, or talking about something unrelated. ' +
+      'Exception: a reply that opens with a plain yes to all ("ok all", "好，簽") and then moves to a separate topic that names nothing in the listed documents ' +
+      '(another repo, CI, a complaint about something else) is agreement: the rest is a new request, not a condition on these documents.',
     criteria: {
       true: 'The user clearly approves every listed document as written',
       false: 'The user asks, requests changes, agrees only in part, or says something else',
@@ -1348,6 +1350,7 @@ function revertSelfSigned(root: string, sessionId: string | undefined): string[]
 const YES = String.raw`(?:ok(?:ay)?|好(?:的|啊)?|可以|同意|沒問題|簽(?:核)?|lgtm|yes|👍|go ahead)`;
 const END = String.raw`[\s!！.。~]*`;
 const SHORT_YES = new RegExp(`^${YES}${END}$`, 'iu');
+const LEADING_YES = new RegExp(`^${YES}(?![a-z])`, 'iu');
 const NAMED_YES = [new RegExp(`^(.+?)[\\s,，、]*${YES}${END}$`, 'iu'), new RegExp(`^${YES}[\\s,，、]+(.+?)${END}$`, 'iu')];
 const docName = (f: string) => (f.endsWith('/CONCEPT.md') ? f.split('/').at(-2)! : f.split('/').at(-1)!.replace(/\.md$/, '')).toLowerCase();
 // Alone, "all" and "全部" mean every listed draft ("ok all"). "都" is only filler next to names ("imports 跟 catalog 都 ok"):
@@ -1399,7 +1402,9 @@ async function signoffReply(input: PromptInput, { root, lang, now }: Env): Promi
   else { countCheck(brain, now); logDecision(brain, 'prompt', state, r.answers, cfg, now); }
   saveKeeping(root, brain);
   if (!r.ok) return promptOutput(undefined, t(lang, r.reason === 'no_keys' ? 'signoff_no_keys' : r.reason === 'cooldown' ? 'signoff_paused' : 'signoff_unavailable'));
-  if (exceeded(r.answers, 'signoff_approved', cfg) === undefined) return SILENT;
+  // A reply that opens with a yes and goes on looks signed to the user: say it was not, rather than stay silent.
+  if (exceeded(r.answers, 'signoff_approved', cfg) === undefined)
+    return LEADING_YES.test(input.prompt.trim()) && !SHORT_YES.test(input.prompt.trim()) ? promptOutput(undefined, t(lang, 'signoff_declined_user')) : SILENT;
   return signDocs(root, lang, files).out;
 }
 
