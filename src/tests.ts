@@ -51,7 +51,7 @@ const terms = (s: string) => new Set([
 ]);
 
 /**
- * The SPEC sections a test should trace to. A big SPEC (meantte's chart: 22k tokens) does not fit beside the test, and a
+ * The SPEC sections a test should trace to. A big SPEC (22k tokens seen in practice) does not fit beside the test, and a
  * clipped one hides the lines the test traces to, so then only the lines sharing a word or a CJK pair with the test go,
  * the most shared first, kept in SPEC order.
  */
