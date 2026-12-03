@@ -63,6 +63,11 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
 // The scratch repo's answer depends only on the user's lines, so each distinct text is asked once per process.
 const ignoreAnswers = new Map<string, string>();
 
+/** Tests that reach the git-free fallback need an empty cache: an earlier answer for the same text would skip it. */
+export function clearIgnoreCache(): void {
+  ignoreAnswers.clear();
+}
+
 export function missingIgnores(text: string): string[] {
   const outside = removeBlock(text);
   const have = new Set(outside.split(/\r?\n/).map((l) => l.trim()));

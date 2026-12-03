@@ -663,12 +663,24 @@ test('displayWidth counts CJK and full-width characters as two columns', () => {
 });
 
 test('the cto entry point never loads setupui (and so clack) through a static import', () => {
+  // Quotes and ';' stay out of the gap so one match cannot run into the next statement.
+  const STATIC_IMPORT = /^(?:import|export)\s(?:[^;'"]*?\bfrom\s*)?'\.\/([\w.-]+\.js)'/gm;
+  const importsOf = (src: string) => [...src.matchAll(STATIC_IMPORT)].map(m => m[1]);
+  assert.deepEqual(importsOf([
+    "import { a } from './a.js';",
+    "export { x } from './a2.js';",
+    "export * from './b.js';",
+    "import './c.js';",
+    'import {',
+    '  d,',
+    "} from './d.js';",
+  ].join('\n')), ['a.js', 'a2.js', 'b.js', 'c.js', 'd.js']);
   const seen = new Set<string>();
   const walk = (file: string) => {
     if (seen.has(file)) return;
     seen.add(file);
     const src = readFileSync(join(import.meta.dirname, file), 'utf8');
-    for (const m of src.matchAll(/^import\s[^;]*?from\s+'\.\/([\w.-]+\.js)'/gm)) walk(m[1]);
+    for (const f of importsOf(src)) walk(f);
   };
   walk('index.js');
   assert.ok(seen.has('brief.js'), 'the walk reached brief.js');

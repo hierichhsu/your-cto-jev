@@ -9,7 +9,7 @@ import { DEFAULT_MODELS, credentialsPath, loadConfig, loadPrefs, modelsPrefs, sa
 import { MSG, driftCheck } from './models.js';
 import { AGENT_FILES, FLOW_RULE, FLOW_SKILL_PATH, FLOW_SKILL_TEXT, RULES_BLOCK, SKILL_MARK, rulesBlock, staleGuidance } from './skill.js';
 import { FLOW_SKELETON, appendBlock, applyModelsChange, claudeStart, docsPublisher, isSetUp, modelsChange, modelsCommand, planSetup, prefsSaveError, removeBlock, setup, userModelsHook } from './setup.js';
-import { ignoredByGit, missingHooks, wiredAgents } from './setup.js';
+import { clearIgnoreCache, ignoredByGit, missingHooks, missingIgnores, wiredAgents } from './setup.js';
 import { setupUI } from './setupui.js';
 
 // a developer's global core.hooksPath or commit.gpgsign must not reach the temp repos; child git inherits process.env
@@ -104,7 +104,10 @@ test('setup .gitignore: an unwritable tmp dir falls back to exact lines instead 
   const gone = join(root, 'no-such-dir');
   Object.assign(process.env, { TEMP: gone, TMP: gone, TMPDIR: gone });
   try {
+    clearIgnoreCache(); // an earlier test may have asked git about the same text; the fallback must be reached
     assert.ok(planSetup(root, ['claude'], false, '').some((c) => c.path === '.gitignore'), 'the block is still planned');
+    // Git would see *.tmp cover the brain's temp file; the exact-line fallback does not, so this proves the fallback ran
+    assert.ok(missingIgnores('*.tmp\n').includes('.cto-brain.json.*tmp'), 'fallback answers with exact lines');
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
