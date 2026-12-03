@@ -5,6 +5,7 @@ import { styleText } from 'node:util';
 import { agentNames, agents, type AgentName } from './agents.js';
 import { DEFAULT_ORDER, probeProvider, providers } from './api.js';
 import { DEFAULT_MODELS, type Credentials, type ModelsPrefs } from './brain.js';
+import { displayWidth } from './brief.js';
 import { t, type Lang } from './i18n.js';
 import type { FileChange } from './setup.js';
 import { MEMORY_FILES } from './skill.js';
@@ -34,9 +35,7 @@ type Step = (s: SetupState) => Promise<SetupState | typeof BACK>;
 const PROVIDER_ORDER = DEFAULT_ORDER;
 const dim = (s: string) => styleText('dim', s);
 const tail = (v: string) => `…${v.slice(-4)}`;
-/** Terminal columns: CJK and full-width characters take two. */
-const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
-export const displayWidth = (s: string) => [...s].reduce((w, ch) => w + (WIDE.test(ch) ? 2 : 1), 0);
+export { displayWidth };
 const pad = (s: string, w: number) => s + ' '.repeat(Math.max(0, w - displayWidth(s)));
 
 /**

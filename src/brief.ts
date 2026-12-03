@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { freshErrors, loadBrain, loadConfig } from './brain.js';
 import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
-import { displayWidth } from './setupui.js';
 import { BOX, isManualAccept } from './turn.js';
+
+/** Terminal columns: CJK and full-width characters take two. Lives here, not in setupui.ts, so the hook path never loads clack. */
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
+export const displayWidth = (s: string) => [...s].reduce((w, ch) => w + (WIDE.test(ch) ? 2 : 1), 0);
 
 // `cto brief`: what an agent should know before it starts working in this repo. Read by agents (Claude Code gets it
 // at SessionStart), so it is English only and fits on one screen.

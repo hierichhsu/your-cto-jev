@@ -659,6 +659,19 @@ test('displayWidth counts CJK and full-width characters as two columns', () => {
   assert.equal(displayWidth('（）'), 4);
 });
 
+test('the cto entry point never loads setupui (and so clack) through a static import', () => {
+  const seen = new Set<string>();
+  const walk = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const src = readFileSync(join(import.meta.dirname, file), 'utf8');
+    for (const m of src.matchAll(/^import\s[^;]*?from\s+'\.\/([\w.-]+\.js)'/gm)) walk(m[1]);
+  };
+  walk('index.js');
+  assert.ok(seen.has('brief.js'), 'the walk reached brief.js');
+  assert.ok(!seen.has('setupui.js'), [...seen].join(', '));
+});
+
 test('done check: parses the current turn from the transcript, gates on code edits, blocks once, never loops', async () => {
   const { turnActions, turnState } = await import('./turn.js');
   const { agentStop } = await import('./hooks.js');
