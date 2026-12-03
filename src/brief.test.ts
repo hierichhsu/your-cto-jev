@@ -102,7 +102,7 @@ test('brief without docs/cto_jev/features has no flow section; an empty flow ask
 
 test('brief shows Stage only for a prototype; a missing or unknown stage is build', () => {
   const stage = (cfg: string) => brief(repo({ '.cto.json': cfg })).find((l) => l.startsWith('Stage'));
-  assert.match(stage('{"stage":"prototype"}') ?? '', /^Stage {9}prototype: get the main path running/);
+  assert.match(stage('{"stage":"prototype"}') ?? '', /^Stage {9}prototype: get the main path running.*P2\/P3 review findings wait for build/);
   assert.equal(stage('{}'), undefined);
   assert.equal(stage('{"stage":"Prototype"}'), undefined);
   const root = mkdtempSync(join(tmpdir(), 'cto-stage-'));

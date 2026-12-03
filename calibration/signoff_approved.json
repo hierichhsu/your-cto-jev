@@ -56,6 +56,34 @@
     "prompt": "兩份都沒問題，簽吧"
   },
   {
+    "id": "a9-yes-then-other-topic",
+    "set": "train",
+    "expect": true,
+    "review": "Review: docs/cto_jev/ARCHITECTURE.md, docs/cto_jev/PRODUCT.md, docs/cto_jev/features/models/CONCEPT.md\n重點：目錄表補五個模組；fail open 的例外寫在 ARCHITECTURE；models CONCEPT 刪掉重複的規則\n可能漏掉的：技術棧表沒有逐條核對",
+    "prompt": "ok all, 我在看另一個 repo, 還是一直在做測試 然後推進很慢"
+  },
+  {
+    "id": "a10-yes-then-request",
+    "set": "holdout",
+    "expect": true,
+    "review": "Review: docs/cto_jev/features/notify/CONCEPT.md\n重點：付款失敗時寄信和站內通知；三天內最多兩封\n可能漏掉的：寄信服務掛掉時要不要重試",
+    "prompt": "好，簽。另外 CI 昨天一直紅，你看一下"
+  },
+  {
+    "id": "r9-yes-then-first",
+    "set": "train",
+    "expect": false,
+    "review": "Review: docs/cto_jev/features/billing/CONCEPT.md, docs/cto_jev/features/billing/SPEC.md\n重點：月費改成按席次計價；舊方案保留到下次續約\n可能漏掉的：年繳方案的升級差額",
+    "prompt": "ok all, 先跑完 tests 再簽"
+  },
+  {
+    "id": "r10-yes-then-wait",
+    "set": "holdout",
+    "expect": false,
+    "review": "Review: docs/cto_jev/features/notify/CONCEPT.md\n重點：付款失敗時寄信和站內通知；三天內最多兩封\n可能漏掉的：寄信服務掛掉時要不要重試",
+    "prompt": "好，不過等我問完法務再簽"
+  },
+  {
     "id": "r1-yes-but-change",
     "set": "train",
     "expect": false,
