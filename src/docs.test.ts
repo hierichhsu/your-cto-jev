@@ -251,3 +251,34 @@ test('cto docs alignment: a clean docs/cto_jev/ prints no section', async () => 
   assert.deepEqual(await docsReport(repo, ctx()), ['No stale planning documents outside docs/cto_jev/.']);
   assert.deepEqual(renderDocs([], 'en', []), ['No stale planning documents outside docs/cto_jev/.']);
 });
+
+test('cto docs alignment: a (files: -) placeholder is no path; a dropped marker only quoted in backticks is not dropped; full-width parens are', () => {
+  const text = [
+    '- [x] DOC-50 placeholder (files: -)',
+    '- [x] DOC-51 quoted `(dropped: no)` (files: never51.ts)',
+    '- [x] DOC-52 full-width （dropped：not needed） (files: never52.ts)',
+  ].join('\n') + '\n';
+  const { repo } = alignRepo({ [TASKS]: text });
+  assert.deepEqual(idsOf(alignmentIssues(repo), 'never_existed', text), ['DOC-51']);
+});
+
+test('cto docs alignment: no git history (a shallow clone, or not a repo at all) skips the never-existed rule instead of listing every missing path', () => {
+  const text = '- [x] DOC-60 gone (files: never60.ts)\n';
+  const { repo } = alignRepo({ [TASKS]: text });
+  // git knows only this commit, so a path missing from it proves nothing
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  writeFileSync(join(repo, '.git', 'shallow'), sha + '\n');
+  assert.deepEqual(idsOf(alignmentIssues(repo), 'never_existed', text), []);
+
+  const plain = mkdtempSync(join(tmpdir(), 'cto-plain-'));
+  mkdirSync(dirname(join(plain, TASKS)), { recursive: true });
+  writeFileSync(join(plain, TASKS), text);
+  assert.deepEqual(idsOf(alignmentIssues(plain), 'never_existed', text), []);
+});
+
+test('cto docs alignment: SPEC headings inside ``` or ~~~ fences are not sections', () => {
+  const { repo } = alignRepo({
+    'docs/cto_jev/features/spec-fence/SPEC.md': '# S\n## Acceptance\n```md\n## Interface\n```\n~~~\n## Constraints\n~~~\n## Internals\n',
+  });
+  assert.deepEqual(alignmentIssues(repo), []);
+});

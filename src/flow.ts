@@ -25,7 +25,8 @@ export interface Task {
 }
 
 const ID = /^([A-Z][A-Z0-9]*-\d+(?:\.\d+)*)\b\s*/;
-const TAG = /\s*\((after|files):\s*([^)]*)\)/g;
+// A code span is matched first so a tag quoted in one is left alone; a tag value may hold one level of parens (`(tabs)`) and backticked paths.
+const CODE_OR_TAG = /(`[^`]*`)|\s*\((after|files):\s*((?:[^()`]|`[^`]*`|\([^()]*\))*)\)/g;
 const PRIORITY = /\s*\((P[123])\)/;
 const SEQ = /\s*\(seq\)/;
 const list = (s: string) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
@@ -62,10 +63,15 @@ export function parseTasks(text: string, feature: string, file: string): Task[] 
     const files: string[] = [];
     let priority: Task['priority'];
     let seq = false;
-    // Odd parts of the split are inline code: a tag quoted there ("quotes `(files: e2e/)`") is text, not a tag.
-    const text = m[3].slice(idm[0].length).split(/(`[^`]*`)/)
+    const text = m[3].slice(idm[0].length)
+      .replace(CODE_OR_TAG, (s, code, kind, v) => {
+        if (code) return code;
+        (kind === 'after' ? after : files).push(...list(v.replace(/`/g, '')));
+        return '';
+      })
+      // Odd parts of the split are inline code: a tag quoted there ("quotes `(seq)`") is text, not a tag.
+      .split(/(`[^`]*`)/)
       .map((s, k) => (k % 2 ? s : s
-        .replace(TAG, (_, kind, v) => { (kind === 'after' ? after : files).push(...list(v)); return ''; })
         .replace(PRIORITY, (_, p) => { priority = p; return ''; })
         .replace(SEQ, () => { seq = true; return ''; })))
       .join('')

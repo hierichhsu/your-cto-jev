@@ -32,6 +32,18 @@ test('parseTasks: tags quoted in inline code are text, not (files:)/(after:)/(P1
   assert.equal(u.text, 'only `(seq)` quoted');
 });
 
+test('parseTasks: a (files:) value keeps one level of parens in a path, and backticked paths are read without the backticks', () => {
+  const [t] = parseTasks('- [ ] A-3 chart (files: apps/mobile/app/(tabs)/chart.tsx, src/b.ts)', 'a', 'TASKS.md');
+  assert.deepEqual(t.files, ['apps/mobile/app/(tabs)/chart.tsx', 'src/b.ts']);
+  assert.equal(t.text, 'chart');
+  const [u] = parseTasks('- [ ] A-4 backticked (files: `src/a.ts`, `src/b.ts`) (after: `A-3`)', 'a', 'TASKS.md');
+  assert.deepEqual(u.files, ['src/a.ts', 'src/b.ts']);
+  assert.deepEqual(u.after, ['A-3']);
+  assert.equal(u.text, 'backticked');
+  const [w] = parseTasks('- [ ] A-5 quotes `(files: e2e/)` (files: `src/c.ts`)', 'a', 'TASKS.md');
+  assert.deepEqual(w.files, ['src/c.ts'], 'a quoted tag stays text next to a real one');
+});
+
 test('parseTasks reads the acceptance line as the stop check does: indented under its own item, first one only', () => {
   const accept = (...lines: string[]) => Object.fromEntries(parseTasks(lines.join('\n'), 'a', 'TASKS.md').map((t) => [t.id, t.accept ?? '-']));
   assert.deepEqual(accept('- [ ] A-1 one', '  驗收: `manual: badge @ /list`'), { 'A-1': 'manual: badge @ /list' }, 'backticks off');
