@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { FLOW_DIR, duplicateIds, featureIndex, indexStale, openTasks, parseTasks, renderIndex, writeIndex } from './flow.js';
+import { FLOW_DIR, duplicateIds, featureIndex, indexStale, openTasks, parseTasks, renderIndex, runsAlone, writeIndex } from './flow.js';
 
 test('openTasks: after: on a parent waits for its children, not its own box; full-width 驗收： is read; duplicate ids found', () => {
   const tasks = parseTasks([
@@ -19,6 +19,44 @@ test('openTasks: after: on a parent waits for its children, not its own box; ful
   tasks.find((t) => t.id === 'A-1.2')!.done = true;
   assert.ok(openTasks(tasks).ready.some((t) => t.text === 'next'), 'all children done: the parent counts as done although its box is empty');
   assert.deepEqual(duplicateIds(tasks), ['A-2']);
+});
+
+test('parseTasks: tags quoted in inline code are text, not (files:)/(after:)/(P1)/(seq)', () => {
+  const [t] = parseTasks('- [ ] A-1 quotes `(files: e2e/)` and `(after: A-0)` and `(P1)` (files: src/a.ts)', 'a', 'TASKS.md');
+  assert.deepEqual(t.files, ['src/a.ts'], 'only the real tag is read');
+  assert.deepEqual(t.after, []);
+  assert.equal(t.priority, undefined);
+  assert.equal(t.text, 'quotes `(files: e2e/)` and `(after: A-0)` and `(P1)`', 'the quotes stay in the text');
+  const [u] = parseTasks('- [ ] A-2 only `(seq)` quoted', 'a', 'TASKS.md');
+  assert.equal(u.seq, undefined);
+  assert.equal(u.text, 'only `(seq)` quoted');
+});
+
+test('parseTasks: a (files:) value keeps one level of parens in a path, and backticked paths are read without the backticks', () => {
+  const [t] = parseTasks('- [ ] A-3 chart (files: apps/mobile/app/(tabs)/chart.tsx, src/b.ts)', 'a', 'TASKS.md');
+  assert.deepEqual(t.files, ['apps/mobile/app/(tabs)/chart.tsx', 'src/b.ts']);
+  assert.equal(t.text, 'chart');
+  const [u] = parseTasks('- [ ] A-4 backticked (files: `src/a.ts`, `src/b.ts`) (after: `A-3`)', 'a', 'TASKS.md');
+  assert.deepEqual(u.files, ['src/a.ts', 'src/b.ts']);
+  assert.deepEqual(u.after, ['A-3']);
+  assert.equal(u.text, 'backticked');
+  const [w] = parseTasks('- [ ] A-5 quotes `(files: e2e/)` (files: `src/c.ts`)', 'a', 'TASKS.md');
+  assert.deepEqual(w.files, ['src/c.ts'], 'a quoted tag stays text next to a real one');
+});
+
+test('parseTasks: (files: -) is a placeholder, so no caller reads it as a path; a lone backtick in a tag value is a character', () => {
+  const [t] = parseTasks('- [ ] A-6 nothing to touch (files: -)', 'a', 'TASKS.md');
+  assert.deepEqual(t.files, [], 'the placeholder is dropped where the file is parsed');
+  assert.equal(runsAlone(t), true, 'with no files the task runs alone, as brief and the overlap check need');
+  const [u] = parseTasks('- [ ] A-7 odd (files: a`b.ts, src/c.ts)', 'a', 'TASKS.md');
+  assert.deepEqual(u.files, ['a`b.ts', 'src/c.ts'], 'the lone backtick is kept, and the tag is read');
+  assert.equal(u.text, 'odd', 'the tag does not stay in the text');
+});
+
+test('parseTasks: an unclosed tag before many code spans parses at once (no exponential backtracking)', () => {
+  const start = Date.now();
+  parseTasks(`- [ ] A-8 broken (files: src/a.ts, ${'`x` '.repeat(30)}`, 'a', 'TASKS.md');
+  assert.ok(Date.now() - start < 500, `took ${Date.now() - start} ms`);
 });
 
 test('parseTasks reads the acceptance line as the stop check does: indented under its own item, first one only', () => {

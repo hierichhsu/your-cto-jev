@@ -25,7 +25,8 @@ export interface Task {
 }
 
 const ID = /^([A-Z][A-Z0-9]*-\d+(?:\.\d+)*)\b\s*/;
-const TAG = /\s*\((after|files):\s*([^)]*)\)/g;
+// A code span is matched first so a tag quoted in one is left alone; a tag value may hold one level of parens (`(tabs)`) and backticked paths.
+const CODE_OR_TAG = /(`[^`]*`)|\s*\((after|files):\s*((?:[^()`]|`[^`]*`|`(?![^`]*`)|\([^()]*\))*)\)/g; // a lone backtick only when no closing one follows: otherwise `a` could match two ways and backtrack exponentially
 const PRIORITY = /\s*\((P[123])\)/;
 const SEQ = /\s*\(seq\)/;
 const list = (s: string) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
@@ -63,13 +64,21 @@ export function parseTasks(text: string, feature: string, file: string): Task[] 
     let priority: Task['priority'];
     let seq = false;
     const text = m[3].slice(idm[0].length)
-      .replace(TAG, (_, k, v) => { (k === 'after' ? after : files).push(...list(v)); return ''; })
-      .replace(PRIORITY, (_, p) => { priority = p; return ''; })
-      .replace(SEQ, () => { seq = true; return ''; })
+      .replace(CODE_OR_TAG, (s, code, kind, v) => {
+        if (code) return code;
+        (kind === 'after' ? after : files).push(...list(v.replace(/`([^`]*)`/g, '$1'))); // a lone backtick stays a character
+        return '';
+      })
+      // Odd parts of the split are inline code: a tag quoted there ("quotes `(seq)`") is text, not a tag.
+      .split(/(`[^`]*`)/)
+      .map((s, k) => (k % 2 ? s : s
+        .replace(PRIORITY, (_, p) => { priority = p; return ''; })
+        .replace(SEQ, () => { seq = true; return ''; })))
+      .join('')
       .trim();
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
     const parent = stack[stack.length - 1]?.id;
-    const t: Task = { id: idm[1], text, done: m[2] !== ' ', feature, file, line: i + 1, parent, children: [], after, files, ...(priority ? { priority } : {}), ...(seq ? { seq } : {}) };
+    const t: Task = { id: idm[1], text, done: m[2] !== ' ', feature, file, line: i + 1, parent, children: [], after, files: files.filter((f) => f !== '-'), ...(priority ? { priority } : {}), ...(seq ? { seq } : {}) };
     if (parent) tasks.find((p) => p.id === parent)?.children.push(t.id);
     tasks.push(t);
     open = { task: t, indent };

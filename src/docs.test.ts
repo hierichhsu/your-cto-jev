@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { loadBrain } from './brain.js';
-import { docCandidates, judgeDocs, renderDocs, type DocCandidate } from './docs.js';
+import { alignmentIssues, docCandidates, docsReport, judgeDocs, renderAlignment, renderDocs, type AlignIssue, type AlignRule, type DocCandidate } from './docs.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
 // never read the developer's git config (a global core.hooksPath or commit.gpgsign breaks the temp repos)
@@ -143,4 +143,142 @@ test('cto docs: Jev failure or a malformed answer fails open; nothing to ask mea
   const rules: DocCandidate[] = [{ file: 'TODO.md', verdict: 'delete', reason: 'rule', open: 0, done: 2, lastModifiedDays: 1 }];
   assert.deepEqual(await judgeDocs(root, rules, ctx()), rules);
   assert.equal(calls, 0);
+});
+
+// Temp repo with the files committed; `cfg` is .cto.json (undefined: none, so the verify command is detected or unknown).
+function alignRepo(files: Record<string, string>, cfg?: string) {
+  const repo = mkdtempSync(join(tmpdir(), 'cto-align-'));
+  const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env } });
+  const put = (file: string, text: string) => { mkdirSync(dirname(join(repo, file)), { recursive: true }); writeFileSync(join(repo, file), text); };
+  g('init', '-q');
+  g('config', 'user.email', 't@example.com');
+  g('config', 'user.name', 't');
+  g('config', 'core.autocrlf', 'false');
+  for (const [file, text] of Object.entries(files)) put(file, text);
+  if (cfg !== undefined) put('.cto.json', cfg);
+  g('add', '.');
+  g('commit', '-q', '-m', 'init');
+  return { repo, g };
+}
+const TASKS = 'docs/cto_jev/features/a/TASKS.md';
+/** Task ids of the issues for one rule, read from their TASKS.md lines. */
+const idsOf = (issues: AlignIssue[], rule: AlignRule, text: string) =>
+  issues.filter((i) => i.rule === rule).map((i) => /\] ([A-Z][A-Z0-9]*-\d+(?:\.\d+)*)/.exec(text.split('\n')[i.line - 1])![1]);
+
+test('cto docs alignment: a ticked task whose path never existed is listed; deleted-after-commit, dropped, globs, quoted tags are not', async () => {
+  const text = [
+    '- [x] DOC-1 deleted after a commit (files: gone.ts)',
+    '- [x] DOC-2 never existed (files: never.ts)',
+    '- [x] DOC-3 dropped (files: never3.ts) (dropped: no longer needed)',
+    '- [x] DOC-4 glob (files: e2e/*.ts)',
+    '- [x] DOC-5 missing directory (files: src/nope/)',
+    '- [x] DOC-6 existing file (files: README.md)',
+    '- [ ] DOC-7 not ticked (files: never7.ts)',
+    '- [x] DOC-8 quotes `(files: e2e/)` only',
+  ].join('\n') + '\n';
+  const { repo, g } = alignRepo({ [TASKS]: text, 'gone.ts': 'x\n', 'README.md': '# r\n' });
+  g('rm', '-q', 'gone.ts');
+  g('commit', '-q', '-m', 'remove');
+
+  const issues = alignmentIssues(repo);
+  assert.deepEqual(idsOf(issues, 'never_existed', text), ['DOC-2', 'DOC-5']);
+  assert.ok(issues.every((i) => i.file === TASKS));
+
+  const report = await docsReport(repo, ctx());
+  assert.equal(report[0], 'No stale planning documents outside docs/cto_jev/.', 'no stale docs: alignment still prints');
+  assert.ok(report.includes('Alignment checks for docs/cto_jev/ (rules only)'));
+  assert.ok(report.some((l) => l.startsWith(`  ${TASKS}:2  path never existed  — `)));
+  assert.match(report.at(-1)!, /only suggests/);
+  const zh = renderAlignment(issues, 'zh-TW');
+  assert.equal(zh[0], 'docs/cto_jev/ 對齊檢查（只用規則）');
+  assert.match(zh[1], /^ {2}docs\/cto_jev\/features\/a\/TASKS\.md:2 {2}路徑從沒存在過  — 改成真正改到的路徑$/);
+});
+
+test('cto docs alignment: an unticked doc-only task whose acceptance is exactly the verify command is listed; narrowed or code-touching ones are not', () => {
+  const text = [
+    '- [ ] DOC-10 doc only, exact command (files: docs/a.md)',
+    '  驗收: npm test',
+    '- [ ] DOC-11 narrowed (files: docs/b.md)',
+    '  驗收: npm test -- -t x',
+    '- [x] DOC-12 ticked (files: docs/c.md)',
+    '  驗收: npm test',
+    '- [ ] DOC-13 touches code (files: src/x.ts)',
+    '  驗收: npm test',
+    '- [ ] DOC-14 quotes `(files: e2e/)` only',
+    '  驗收: npm test',
+  ].join('\n') + '\n';
+  const files = { [TASKS]: text, 'docs/a.md': '', 'docs/b.md': '', 'docs/c.md': '', 'src/x.ts': '' };
+  const { repo } = alignRepo(files, '{"test_command": "npm test"}');
+  assert.deepEqual(idsOf(alignmentIssues(repo), 'acceptance', text), ['DOC-10']);
+
+  const { repo: unknown } = alignRepo(files); // no .cto.json, no package.json: the verify command is unknown, the rule is skipped
+  assert.deepEqual(idsOf(alignmentIssues(unknown), 'acceptance', text), []);
+});
+
+test('cto docs alignment: a parent with every child ticked but unticked itself; a parent with its own files or acceptance', () => {
+  const text = [
+    '- [ ] DOC-20 all children ticked',
+    '  - [x] DOC-20.1 one',
+    '  - [x] DOC-20.2 two (dropped: not needed)',
+    '- [ ] DOC-21 one child open',
+    '  - [x] DOC-21.1 one',
+    '  - [ ] DOC-21.2 two',
+    '- [ ] DOC-22 own files (files: src/p.ts)',
+    '  - [ ] DOC-22.1 child',
+    '- [ ] DOC-23 own acceptance',
+    '  驗收: npm test',
+    '  - [ ] DOC-23.1 child',
+  ].join('\n') + '\n';
+  const { repo } = alignRepo({ [TASKS]: text, 'src/p.ts': '' }, '{"test_command": "npm test"}');
+  const issues = alignmentIssues(repo);
+  assert.deepEqual(idsOf(issues, 'parent_unticked', text), ['DOC-20']);
+  assert.deepEqual(idsOf(issues, 'parent_acceptance', text), ['DOC-22', 'DOC-23']);
+  assert.deepEqual(idsOf(issues, 'acceptance', text), [], 'parents with children are not doc-only leaves');
+});
+
+test('cto docs alignment: SPEC headings out of Interface, Constraints, Acceptance, Internals order are listed; missing ones are fine', () => {
+  const { repo } = alignRepo({
+    'docs/cto_jev/features/spec-ok/SPEC.md': '# S\n\n## Interface\nx\n\n## Acceptance\ny\n\n## Internals\nz\n',
+    'docs/cto_jev/features/spec-bad/SPEC.md': '# S\n## Acceptance\n## Constraints\n## Internals\n',
+  });
+  assert.deepEqual(alignmentIssues(repo), [{ file: 'docs/cto_jev/features/spec-bad/SPEC.md', line: 3, rule: 'spec_order' }]);
+});
+
+test('cto docs alignment: a clean docs/cto_jev/ prints no section', async () => {
+  const { repo } = alignRepo({ [TASKS]: '- [x] DOC-40 done (files: README.md)\n- [ ] DOC-41 open (files: src/x.ts)\n', 'README.md': '# r\n', 'src/x.ts': '' });
+  assert.deepEqual(alignmentIssues(repo), []);
+  assert.deepEqual(renderAlignment([]), []);
+  assert.deepEqual(await docsReport(repo, ctx()), ['No stale planning documents outside docs/cto_jev/.']);
+  assert.deepEqual(renderDocs([], 'en', []), ['No stale planning documents outside docs/cto_jev/.']);
+});
+
+test('cto docs alignment: a (files: -) placeholder is no path; a dropped marker only quoted in backticks is not dropped; full-width parens are', () => {
+  const text = [
+    '- [x] DOC-50 placeholder (files: -)',
+    '- [x] DOC-51 quoted `(dropped: no)` (files: never51.ts)',
+    '- [x] DOC-52 full-width （dropped：not needed） (files: never52.ts)',
+  ].join('\n') + '\n';
+  const { repo } = alignRepo({ [TASKS]: text });
+  assert.deepEqual(idsOf(alignmentIssues(repo), 'never_existed', text), ['DOC-51']);
+});
+
+test('cto docs alignment: no git history (a shallow clone, or not a repo at all) skips the never-existed rule instead of listing every missing path', () => {
+  const text = '- [x] DOC-60 gone (files: never60.ts)\n';
+  const { repo } = alignRepo({ [TASKS]: text });
+  // git knows only this commit, so a path missing from it proves nothing
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  writeFileSync(join(repo, '.git', 'shallow'), sha + '\n');
+  assert.deepEqual(idsOf(alignmentIssues(repo), 'never_existed', text), []);
+
+  const plain = mkdtempSync(join(tmpdir(), 'cto-plain-'));
+  mkdirSync(dirname(join(plain, TASKS)), { recursive: true });
+  writeFileSync(join(plain, TASKS), text);
+  assert.deepEqual(idsOf(alignmentIssues(plain), 'never_existed', text), []);
+});
+
+test('cto docs alignment: SPEC headings inside ``` or ~~~ fences are not sections', () => {
+  const { repo } = alignRepo({
+    'docs/cto_jev/features/spec-fence/SPEC.md': '# S\n## Acceptance\n```md\n## Interface\n```\n~~~\n## Constraints\n~~~\n## Internals\n',
+  });
+  assert.deepEqual(alignmentIssues(repo), []);
 });

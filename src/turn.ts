@@ -198,8 +198,8 @@ export const isManualAccept = (accept: string | undefined) => MANUAL.test(squash
 const TASK_ID = /^[A-Z][A-Z0-9]*-\d+(?:\.\d+)*\b/;
 
 const DROPPED = /[(（]dropped[:：]\s*[^)）\s][^)）]*[)）]/i;
-/** A task closed without doing it: `(dropped: reason)` on its line, then ticked. */
-export const isDropped = (t: Ticked) => DROPPED.test(t.text);
+/** A task closed without doing it: `(dropped: reason)` on its line, then ticked. A marker quoted in inline code is text. */
+export const isDropped = (t: Ticked) => DROPPED.test(t.text.replace(/`[^`]*`/g, ''));
 /** The task's id, or its first words when it has none: how messages name it. */
 export const taskName = (t: Ticked) => TASK_ID.exec(t.text)?.[0] ?? squash(t.text.replace(DROPPED, '')).slice(0, 30);
 

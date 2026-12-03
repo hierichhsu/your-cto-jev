@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { detectTestCommand } from './brief.js';
 import { evaluate, type EvalCtx } from './api.js';
-import { loadBrain, saveKeeping } from './brain.js';
+import { loadBrain, loadConfig, saveKeeping } from './brain.js';
 import { estimateTokens } from './diff.js';
-import { featureIndex, renderIndex } from './flow.js';
+import { FLOW_DIR, featureIndex, listFeatures, loadTasks, renderIndex, type Task } from './flow.js';
 import { t, type Lang } from './i18n.js';
 import { maskSensitiveState } from './masker.js';
-import { BOX } from './turn.js';
+import { BOX, isDropped } from './turn.js';
 import type { JevQuestion } from './types.js';
 
 // `cto docs`: tracked markdown outside docs/cto_jev/ that looks like a stale planning document. Rules
@@ -24,21 +25,31 @@ const UNAVAILABLE = 'Jev unavailable; decide by hand';
 
 export interface DocCandidate { file: string; verdict: DocVerdict; reason: string; open: number; done: number; lastModifiedDays: number | null }
 
-const git = (cwd: string, ...args: string[]) => {
-  try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+/** Output of a git command; undefined when git failed (no git, not a repo). '' means it ran and printed nothing. */
+const gitOut = (cwd: string, ...args: string[]) => {
+  try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return undefined; }
 };
+const git = (cwd: string, ...args: string[]) => gitOut(cwd, ...args) ?? '';
 
 const EXCLUDED = /^(README|CONTRIBUTING|CHANGELOG|SECURITY)\.md$|^LICENSE/i;
 const TOOL_DIR = /(^|\/)(\.planning|specs|\.kiro)\//;
 const TOOL_FILE = /^(PLAN|TODO|NOTES)\.md$|-plan\.md$/i;
 const STALE_DAYS = 30;
 
-/** Checkbox counts, ignoring boxes inside ``` fences exactly like openPlanItems. */
+/** Lines outside ``` and ~~~ fences, with their 1-based line numbers. */
+function unfenced(text: string): { l: string; n: number }[] {
+  let fenced = false;
+  return text.split(/\r?\n/).flatMap((l, i) => {
+    if (/^\s*(```|~~~)/.test(l)) { fenced = !fenced; return []; }
+    return fenced ? [] : [{ l, n: i + 1 }];
+  });
+}
+
+/** Checkbox counts, ignoring boxes inside fences exactly like openPlanItems. */
 function countBoxes(text: string): { open: number; done: number } {
-  let fenced = false, open = 0, done = 0;
-  for (const l of text.split(/\r?\n/)) {
-    if (/^\s*(```|~~~)/.test(l)) { fenced = !fenced; continue; }
-    const m = fenced ? null : BOX.exec(l);
+  let open = 0, done = 0;
+  for (const { l } of unfenced(text)) {
+    const m = BOX.exec(l);
     if (m) m[2] === ' ' ? open++ : done++;
   }
   return { open, done };
@@ -109,7 +120,58 @@ export async function judgeDocs(root: string, candidates: DocCandidate[], ctx: E
 
 /** The whole `cto docs` report: rules, then Jev on what the rules left open. No network call when nothing is `ask`. */
 export async function docsReport(root: string, ctx: EvalCtx): Promise<string[]> {
-  return renderDocs(await judgeDocs(root, docCandidates(root), ctx), ctx.lang);
+  return renderDocs(await judgeDocs(root, docCandidates(root), ctx), ctx.lang, renderAlignment(alignmentIssues(root), ctx.lang));
+}
+
+// Alignment of docs/cto_jev/ with itself (SPEC: `cto docs` 的對齊檢查). Rules only: no Jev, no writes.
+export type AlignRule = 'never_existed' | 'acceptance' | 'parent_unticked' | 'parent_acceptance' | 'spec_order';
+export interface AlignIssue { file: string; line: number; rule: AlignRule }
+
+const SPEC_ORDER = ['Interface', 'Constraints', 'Acceptance', 'Internals'];
+const SPEC_HEAD = /^## (Interface|Constraints|Acceptance|Internals)\s*$/;
+const tickedTask = (t: Task) => t.done || isDropped(t);
+
+export function alignmentIssues(root: string): AlignIssue[] {
+  const tasks = loadTasks(root);
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const verify = loadConfig(root).test_command.trim() || detectTestCommand(root);
+  // Fail open: a shallow clone (or no git) cannot tell a path that never existed from one whose history was cut off.
+  const history = gitOut(root, 'rev-parse', '--is-shallow-repository') === 'false';
+  const out: AlignIssue[] = [];
+  const add = (t: Task, rule: AlignRule) => out.push({ file: t.file, line: t.line, rule });
+  for (const t of tasks) {
+    const kids = t.children.map((id) => byId.get(id)).filter((k): k is Task => !!k);
+    if (t.done && !isDropped(t) && history) {
+      const gone = t.files.some((f) => {
+        const p = f.replace(/\/$/, '');
+        return !f.includes('*') && !existsSync(join(root, p)) && gitOut(root, 'log', '--all', '--format=%H', '-n', '1', '--', p) === '';
+      });
+      if (gone) add(t, 'never_existed');
+    }
+    if (!t.done && verify && t.files.length && t.files.every((f) => f.endsWith('.md')) && t.accept === verify) add(t, 'acceptance');
+    if (!t.done && kids.length && kids.every(tickedTask)) add(t, 'parent_unticked');
+    if (!t.done && kids.length && (t.files.length || t.accept)) add(t, 'parent_acceptance');
+  }
+  for (const slug of listFeatures(root)) {
+    const rel = `${FLOW_DIR}/features/${slug}/SPEC.md`;
+    let text = '';
+    try { text = readFileSync(join(root, rel), 'utf8'); } catch { continue; }
+    const heads = unfenced(text).flatMap(({ l, n }) => {
+      const m = SPEC_HEAD.exec(l);
+      return m ? [{ rank: SPEC_ORDER.indexOf(m[1]), line: n }] : [];
+    });
+    const bad = heads.find((h, i) => heads.slice(0, i).some((p) => p.rank > h.rank));
+    if (bad) out.push({ file: rel, line: bad.line, rule: 'spec_order' });
+  }
+  return out;
+}
+
+export function renderAlignment(issues: AlignIssue[], lang: Lang = 'en'): string[] {
+  if (!issues.length) return [];
+  return [
+    t(lang, 'docs_align_title'),
+    ...issues.map((i) => `  ${i.file}:${i.line}  ${t(lang, `align_${i.rule}`)}  — ${t(lang, `align_fix_${i.rule}`)}`),
+  ];
 }
 
 /** `cto docs`: the report, then the brain saved with what other hooks wrote during the Jev calls (saveKeeping). */
@@ -122,9 +184,9 @@ export async function runDocs(root: string, lang: Lang): Promise<string[]> {
 
 const GROUPS: DocVerdict[] = ['delete', 'merge', 'archive', 'ask'];
 
-export function renderDocs(c: DocCandidate[], lang: Lang = 'en'): string[] {
-  if (!c.length) return [t(lang, 'docs_none')];
-  const L: string[] = [];
+export function renderDocs(c: DocCandidate[], lang: Lang = 'en', align: string[] = []): string[] {
+  if (!c.length && !align.length) return [t(lang, 'docs_none')];
+  const L: string[] = c.length ? [] : [t(lang, 'docs_none')];
   for (const verdict of GROUPS) {
     const rows = c.filter((d) => d.verdict === verdict);
     if (!rows.length) continue;
@@ -134,6 +196,10 @@ export function renderDocs(c: DocCandidate[], lang: Lang = 'en'): string[] {
       const age = d.lastModifiedDays === null ? 'age unknown' : `${d.lastModifiedDays}d old`;
       L.push(`  ${d.file}  ${d.open} open · ${d.done} done · ${age}  — ${d.reason}`);
     }
+  }
+  if (align.length) {
+    if (L.length) L.push('');
+    L.push(...align);
   }
   L.push('', t(lang, 'docs_footer'));
   return L;
