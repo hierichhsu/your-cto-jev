@@ -62,10 +62,13 @@ export function parseTasks(text: string, feature: string, file: string): Task[] 
     const files: string[] = [];
     let priority: Task['priority'];
     let seq = false;
-    const text = m[3].slice(idm[0].length)
-      .replace(TAG, (_, k, v) => { (k === 'after' ? after : files).push(...list(v)); return ''; })
-      .replace(PRIORITY, (_, p) => { priority = p; return ''; })
-      .replace(SEQ, () => { seq = true; return ''; })
+    // Odd parts of the split are inline code: a tag quoted there ("quotes `(files: e2e/)`") is text, not a tag.
+    const text = m[3].slice(idm[0].length).split(/(`[^`]*`)/)
+      .map((s, k) => (k % 2 ? s : s
+        .replace(TAG, (_, kind, v) => { (kind === 'after' ? after : files).push(...list(v)); return ''; })
+        .replace(PRIORITY, (_, p) => { priority = p; return ''; })
+        .replace(SEQ, () => { seq = true; return ''; })))
+      .join('')
       .trim();
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
     const parent = stack[stack.length - 1]?.id;

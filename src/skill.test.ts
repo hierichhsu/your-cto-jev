@@ -16,6 +16,16 @@ test('the flow skill routes every review (docs, wave, release) through the share
   assert.ok(FLOW_SKILL_TEXT.includes('self-review'));
 });
 
+test('cto-jev docs checks docs/cto_jev/ for alignment: five rule checks, a zero-context reviewer, findings routed by feature, and the pre-sign-off clause marked as not applying', () => {
+  assert.ok(FLOW_SKILL_TEXT.indexOf('## cto-jev docs') >= 0 && FLOW_SKILL_TEXT.indexOf('## cto-jev decision') >= 0);
+  const docs = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev docs'), FLOW_SKILL_TEXT.indexOf('## cto-jev decision'));
+  for (const s of ['five rule-based checks', 'Second, the alignment checks on `docs/cto_jev/` itself', 'Never act before the user answers', 'handle every item `cto docs` listed, without waiting for the user', 'subagent_type: "cto-reviewer"', 'the same rule written in two docs (name the doc that owns it)', 'docs that contradict each other', 'docs that disagree with the code', 'SPEC behavior with no test', 'Also run `cto tests`', 'P1 is fixed now', 'text starts `Review finding (docs):`', 'spans features or sits in PRODUCT, ARCHITECTURE, INDEX or README', 'Write one REVIEW.md entry, in the same feature', 'except an edit to a sign-off doc (CONCEPT, PRODUCT or ARCHITECTURE)']) assert.ok(docs.includes(s), s);
+  assert.ok(FLOW_SKILL_TEXT.includes('Every review (docs, alignment, wave, release) ends here.'));
+  assert.ok(FLOW_SKILL_TEXT.includes('In the pre-sign-off docs review of `cto-jev init` and `feature` (not the alignment review of `cto-jev docs`) it goes into'), 'the might-be-missing clause is scoped to the pre-sign-off review');
+  assert.ok(FLOW_SKILL_TEXT.includes('check that docs/cto_jev/ agrees with itself, the code and the tests'), 'job list in the description');
+  assert.ok(SKILL_TEXT.includes('and the alignment checks of `docs/cto_jev/` itself'), 'the cto skill describes what cto docs lists');
+});
+
 test('work runs every wave with a review each; work all reviews every wave on a branch; both park instead of stopping and never release', () => {
   const all = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('### cto-jev work all'), FLOW_SKILL_TEXT.indexOf('## Review findings'));
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));

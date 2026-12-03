@@ -21,6 +21,17 @@ test('openTasks: after: on a parent waits for its children, not its own box; ful
   assert.deepEqual(duplicateIds(tasks), ['A-2']);
 });
 
+test('parseTasks: tags quoted in inline code are text, not (files:)/(after:)/(P1)/(seq)', () => {
+  const [t] = parseTasks('- [ ] A-1 quotes `(files: e2e/)` and `(after: A-0)` and `(P1)` (files: src/a.ts)', 'a', 'TASKS.md');
+  assert.deepEqual(t.files, ['src/a.ts'], 'only the real tag is read');
+  assert.deepEqual(t.after, []);
+  assert.equal(t.priority, undefined);
+  assert.equal(t.text, 'quotes `(files: e2e/)` and `(after: A-0)` and `(P1)`', 'the quotes stay in the text');
+  const [u] = parseTasks('- [ ] A-2 only `(seq)` quoted', 'a', 'TASKS.md');
+  assert.equal(u.seq, undefined);
+  assert.equal(u.text, 'only `(seq)` quoted');
+});
+
 test('parseTasks reads the acceptance line as the stop check does: indented under its own item, first one only', () => {
   const accept = (...lines: string[]) => Object.fromEntries(parseTasks(lines.join('\n'), 'a', 'TASKS.md').map((t) => [t.id, t.accept ?? '-']));
   assert.deepEqual(accept('- [ ] A-1 one', '  驗收: `manual: badge @ /list`'), { 'A-1': 'manual: badge @ /list' }, 'backticks off');
