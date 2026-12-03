@@ -60,6 +60,9 @@ const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd,
  * git says matches (`.claude/` covers `.claude/settings.local.json`). Global excludesFile and .git/info/exclude do not
  * count; linters like biome never read them. shortcut: a rule in a nested .gitignore does not count either.
  */
+// The scratch repo's answer depends only on the user's lines, so each distinct text is asked once per process.
+const ignoreAnswers = new Map<string, string>();
+
 export function missingIgnores(text: string): string[] {
   const outside = removeBlock(text);
   const have = new Set(outside.split(/\r?\n/).map((l) => l.trim()));
@@ -67,16 +70,19 @@ export function missingIgnores(text: string): string[] {
   // Ask about a real file name: brain.ts writes `.cto-brain.json.<pid>.tmp`, which a user's `*.tmp` covers; a long odd pid
   // so a rule like `*.1.tmp`, which matches one pid only, does not pass for covering them all.
   const sample = (e: string) => e.replace('*', '9876543210.');
-  let out: string | undefined;
+  let out: string | undefined = ignoreAnswers.get(outside);
   // check-ignore names only the last matching rule, which would be our block's own line, so ask a scratch repo whose
   // .gitignore is the user's lines alone; it also honours a later `!` rule. Exit 1 means nothing matched.
   let tmp: string | undefined; // an unwritable tmp dir falls back below instead of crashing setup
-  try {
-    tmp = mkdtempSync(join(tmpdir(), 'cto-ignore-'));
-    git(tmp, 'init', '-q');
-    writeFileSync(join(tmp, '.gitignore'), outside);
-    out = git(tmp, 'check-ignore', '--no-index', '-v', ...entries.map(sample));
-  } catch (e) { if ((e as { status?: number }).status === 1) out = ''; } finally { if (tmp) rmSync(tmp, { recursive: true, force: true }); }
+  if (out === undefined) {
+    try {
+      tmp = mkdtempSync(join(tmpdir(), 'cto-ignore-'));
+      git(tmp, 'init', '-q');
+      writeFileSync(join(tmp, '.gitignore'), outside);
+      out = git(tmp, 'check-ignore', '--no-index', '-v', ...entries.map(sample));
+    } catch (e) { if ((e as { status?: number }).status === 1) out = ''; } finally { if (tmp) rmSync(tmp, { recursive: true, force: true }); }
+    if (out !== undefined) ignoreAnswers.set(outside, out); // a git failure is not cached: the next call asks again
+  }
   // git failed: fall back to exact lines.
   if (out === undefined) return entries.filter((l) => !have.has(l));
   const covered = out.split('\n').map((l) => /^\.gitignore:\d+:([^\t]*)\t(.*)$/.exec(l))
@@ -502,9 +508,12 @@ export function missingHooks(root: string): string[] {
  * .gitignore that excludes them (often a broad rule like .agents/skills/) silently keeps them on one machine.
  */
 export function ignoredByGit(root: string, paths: string[]): string[] {
-  return paths.filter((p) => {
-    try { execFileSync('git', ['check-ignore', '-q', p], { cwd: root, stdio: 'ignore' }); return true; } catch { return false; }
-  });
+  if (!paths.length) return [];
+  // One git call for all paths: -z keeps odd names unquoted. Exit 1 (none ignored) and any git failure both mean none.
+  let out: string;
+  try { out = execFileSync('git', ['check-ignore', '-z', '--stdin'], { cwd: root, input: paths.join('\0'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }); } catch { return []; }
+  const ignored = new Set(out.split('\0'));
+  return paths.filter((p) => ignored.has(p));
 }
 
 /** Agents whose config in this repo currently calls cto. */

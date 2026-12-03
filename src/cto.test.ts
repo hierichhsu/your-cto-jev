@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -27,6 +27,9 @@ process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.CTO_NO_UPDATE_CHECK = '1'; // tests never hit the registry or write the user's cache
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or write the user's real keys and prefs
 const tmp = () => mkdtempSync(join(tmpdir(), 'cto-'));
+// one `git init` for the whole file; each test copies it, since a git spawn costs ~85 ms on Windows and a copy costs nothing
+const gitTemplate = (() => { const d = tmp(); execFileSync('git', ['init', '-q'], { cwd: d }); return d; })();
+const initRepo = (dir: string) => cpSync(gitTemplate, dir, { recursive: true });
 
 test('masker covers every pattern from spec section 5', () => {
   const cases: [string, string][] = [
@@ -234,7 +237,7 @@ test('claude-pre/post: exit 2 on destructive, loop question only with recent err
 
 test('setup installs idempotently and uninstall restores exactly', () => {
   const root = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   const hook = join(root, '.git', 'hooks', 'pre-commit');
   const settingsPath = join(root, '.claude', 'settings.local.json');
   const original = { permissions: { allow: ['Bash(ls)'] }, hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'lint' }] }] } };
@@ -271,7 +274,7 @@ test('setup installs idempotently and uninstall restores exactly', () => {
 
   // fresh repo: files created by setup are removed again
   const fresh = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: fresh });
+  initRepo(fresh);
   setup(fresh, 'en', { agents: ['claude', 'cursor', 'gemini', 'codex'] });
   setup(fresh, 'en', { uninstall: true });
   assert.ok(!existsSync(join(fresh, '.git', 'hooks', 'pre-commit')));
@@ -281,7 +284,7 @@ test('setup installs idempotently and uninstall restores exactly', () => {
   // an exit 0 in the user's hook: cto's block is appended after the user's lines, so an exit 0 above it means it never runs,
   // and that is said for every hook
   const early = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: early });
+  initRepo(early);
   writeFileSync(join(early, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 0\n');
   assert.match(setup(early, 'en', { agents: [] }).lines.join('\n'), /pre-commit has an exit 0 before the cto block/);
   writeFileSync(join(early, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n');
@@ -296,7 +299,7 @@ test('setup: a failing command after the cto block still blocks the commit', () 
   const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'; // Windows spells it Path
   const env = { ...process.env, [pathKey]: bin + delimiter + process.env[pathKey] };
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: root, stdio: 'pipe', env });
-  git('init', '-q');
+  initRepo(root);
   const hook = join(root, '.git', 'hooks', 'pre-commit');
   writeFileSync(hook, '#!/bin/sh\nfalse\n'); // stands in for a failing biome check
   setup(root, 'en', { agents: [] });
@@ -312,7 +315,7 @@ test('setup: a failing command after the cto block still blocks the commit', () 
 
 test('setup writes each agent in its own format', () => {
   const root = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   mkdirSync(join(root, '.cursor'));
   writeFileSync(join(root, '.cursor', 'hooks.json'), JSON.stringify({ version: 1, hooks: { stop: [{ command: 'notify' }] } }));
   setup(root, 'en', { agents: ['cursor', 'gemini', 'codex'] });
@@ -466,7 +469,7 @@ test('review fixes: save failure keeps the block, pinned diff format, full .env 
   // 2. hostile git config: noprefix + forced color + mnemonic prefix
   const repo = tmp();
   const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' });
-  g('init', '-q');
+  initRepo(repo);
   for (const [k, v] of [['diff.noprefix', 'true'], ['color.diff', 'always'], ['color.ui', 'always'], ['diff.mnemonicPrefix', 'true']]) g('config', k, v);
   writeFileSync(join(repo, '.env'), 'DB_URL=postgres://u:secretpw@h/db\n');
   g('add', '.env');
@@ -499,7 +502,7 @@ test('review fixes: save failure keeps the block, pinned diff format, full .env 
 
   // 6. unexpected hooks shape: refuse before writing anything
   const bad = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: bad });
+  initRepo(bad);
   mkdirSync(join(bad, '.claude'));
   writeFileSync(join(bad, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { PreToolUse: { matcher: 'Bash' } } }));
   assert.equal(setup(bad, 'en', { agents: ['claude'] }).code, 1);
@@ -545,7 +548,7 @@ test('updates: minimal hook block, version compare, daily cached check, notice o
 
   // pre-commit block holds no logic, only the cto call
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: [] });
   const block = readFileSync(join(repo, '.git', 'hooks', 'pre-commit'), 'utf8');
   assert.match(block, /^\s+cto --hook git-commit \|\| exit 1$/m);
@@ -599,7 +602,7 @@ test('Cloudflare double-wrapped response parses; doctor reports working vs broke
 
   const { doctor } = await import('./doctor.js');
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: ['claude'] });
 
   // Cloudflare works, OpenRouter rejects the key
@@ -727,7 +730,7 @@ test('done check: parses the current turn from the transcript, gates on code edi
 
   // setup wires the Stop hook for Claude Code and removes it again
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: ['claude'] });
   const settingsPath = join(repo, '.claude', 'settings.local.json');
   const s = JSON.parse(readFileSync(settingsPath, 'utf8'));
@@ -777,7 +780,7 @@ test('review fixes 2: empty provider pick means none; setup is additive unless e
 
   // --yes / flags only add: committed hooks of agents this machine lacks stay put
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: ['claude', 'cursor'] });
   setup(repo, 'en', { agents: ['claude'] });
   assert.match(readFileSync(join(repo, '.cursor', 'hooks.json'), 'utf8'), /cto --hook cursor-pre/, 'additive by default');
@@ -792,15 +795,15 @@ test('review fixes 2: empty provider pick means none; setup is additive unless e
 
   // new .cto.json leaves thresholds to the package defaults; a broken one is never overwritten
   const fresh = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: fresh });
+  initRepo(fresh);
   setup(fresh, 'en', { agents: [] });
   assert.deepEqual(JSON.parse(readFileSync(join(fresh, '.cto.json'), 'utf8')), { sprint_goal: '', thresholds: {} }, 'no flow, no stage');
   const proto = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: proto });
+  initRepo(proto);
   setup(proto, 'en', { agents: [], flow: true });
   assert.equal(JSON.parse(readFileSync(join(proto, '.cto.json'), 'utf8')).stage, 'prototype', 'flow on, no tracked test file: a new project');
   const grown = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: grown });
+  initRepo(grown);
   mkdirSync(join(grown, 'src'));
   writeFileSync(join(grown, 'src', 'a.test.ts'), '');
   execFileSync('git', ['add', '-A'], { cwd: grown });
@@ -808,7 +811,7 @@ test('review fixes 2: empty provider pick means none; setup is additive unless e
   assert.equal(JSON.parse(readFileSync(join(grown, '.cto.json'), 'utf8')).stage, undefined, 'a repo that already tracks tests is build');
   for (const f of ['tests/test_api.py', 'pkg/api_test.go', 'spec/user_spec.rb', 'src/test/java/UserTest.java', 'tests/cli.rs']) {
     const r = tmp();
-    execFileSync('git', ['init', '-q'], { cwd: r });
+    initRepo(r);
     mkdirSync(dirname(join(r, f)), { recursive: true });
     writeFileSync(join(r, f), '');
     execFileSync('git', ['add', '-A'], { cwd: r });
@@ -816,7 +819,7 @@ test('review fixes 2: empty provider pick means none; setup is additive unless e
     assert.equal(JSON.parse(readFileSync(join(r, '.cto.json'), 'utf8')).stage, undefined, `${f} is a test: build`);
   }
   const docsOnly = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: docsOnly });
+  initRepo(docsOnly);
   writeFileSync(join(docsOnly, 'latest.py'), '');
   execFileSync('git', ['add', '-A'], { cwd: docsOnly });
   setup(docsOnly, 'en', { agents: [], flow: true });
@@ -869,7 +872,7 @@ test('guidance: rules block in always-loaded files, one skill, only cto content 
   const { RULES_BLOCK, SKILL_TEXT, staleGuidance } = await import('./skill.js');
   const { missingHooks } = await import('./setup.js');
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   const read = (p: string) => readFileSync(join(repo, p), 'utf8');
   writeFileSync(join(repo, 'CLAUDE.md'), '# My project\n\nUse pnpm.\n');
 
@@ -918,7 +921,7 @@ test('cto check: previews the commit checks on staged or working-tree changes, w
   const { pendingDiff, runCheck } = await import('./check.js');
   const repo = tmp();
   const g = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' });
-  g('init', '-q'); g('config', 'user.email', 't@t'); g('config', 'user.name', 't');
+  initRepo(repo); g('config', 'user.email', 't@t'); g('config', 'user.name', 't');
   writeFileSync(join(repo, 'a.ts'), 'export const a = 1;\n');
   g('add', '.'); g('commit', '-qm', 'base');
 
@@ -965,7 +968,7 @@ test('doctor shows when the last answered check ran', async () => {
   const { doctor } = await import('./doctor.js');
   const { countCheck } = await import('./hooks.js');
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: ['claude'] });
   let text = (await doctor(repo, 'en')).lines.join('\n');
   assert.match(text, /No successful check yet/);
@@ -981,7 +984,7 @@ test('doctor: a slow backup is a note, a slow primary is a problem; rules ignore
   const { doctor } = await import('./doctor.js');
   const { ignoredByGit } = await import('./setup.js');
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   writeFileSync(join(repo, '.gitignore'), '.agents/skills/\n');
   const lines = setup(repo, 'en', { agents: ['claude'] }).lines.join('\n');
   assert.match(lines, /\.agents\/skills\/cto\/SKILL\.md is ignored by \.gitignore[\s\S]*git add -f \.agents\/skills\/cto\/SKILL\.md/, 'setup warns and shows a fix that always works');
@@ -1033,7 +1036,7 @@ test('edit hooks for every agent: each payload yields the edited files, and setu
   assert.ok(loadBrain(root).recent_errors[0].edited_after);
 
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: ['cursor', 'gemini', 'codex'] });
   const read = (p: string) => JSON.parse(readFileSync(join(repo, p), 'utf8'));
   assert.deepEqual(read('.cursor/hooks.json').hooks.afterFileEdit, [{ command: 'cto --hook cursor-edit' }]);
@@ -1155,7 +1158,7 @@ test('done check for Cursor, Gemini and Codex runs on cto\'s own turn log, with 
 
   // setup wires every agent's stop event (and Cursor's reply event)
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: ['cursor', 'gemini', 'codex'] });
   const read = (p: string) => JSON.parse(readFileSync(join(repo, p), 'utf8'));
   assert.deepEqual(read('.cursor/hooks.json').hooks.stop, [{ command: 'cto --hook cursor-stop' }]);
@@ -1188,7 +1191,7 @@ test('done check: plan checklist items newly ticked in markdown are claims, judg
   globalThis.fetch = (async (_u: string, init: any) => { calls++; sent = JSON.parse(init.body); return new Response(JSON.stringify(answers({ done_unverified: noul(0.9) }))); }) as any;
   const root = tmp();
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: root });
-  git('init', '-q');
+  initRepo(root);
   writeFileSync(join(root, 'tasks.md'), '- [ ] **Phase 1**\n  - [x] a\n  - [ ] b\n');
   git('add', '.'); git('commit', '-qm', 'plan');
   const stop = () => agentStop(agents.codex, { sessionId: 'P', cwd: root, lastMessage: 'Phase 1 done.', stopHookActive: false }, { root, lang: 'en' });
@@ -1295,7 +1298,7 @@ test('done check: ticks the agent committed this turn are still judged, with com
   }) as any;
   const root = tmp();
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: root });
-  git('init', '-q');
+  initRepo(root);
   const T = join(root, P);
   mkdirSync(dirname(T), { recursive: true });
   writeFileSync(T, plan.replace(/\[x\]/g, '[ ]'));
@@ -1393,7 +1396,7 @@ test('lessons: failures are fingerprinted once, the edit before the same command
   process.env.CTO_PROVIDER = 'openrouter';
   globalThis.fetch = (async () => new Response(JSON.stringify(answers({ destructive_command: noul(0.01), done_unverified: noul(0.1) })))) as any;
   const root = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
   writeFileSync(join(root, 'PLAN.md'), '- [x] done\n- [ ] add retry\n  - [ ] nested\n```text\n- [ ] example in a fence\n```\n');
   execFileSync('git', ['add', 'PLAN.md'], { cwd: root });
@@ -1445,7 +1448,7 @@ test('lessons: failures are fingerprinted once, the edit before the same command
 
   // Claude Code gets the brief at SessionStart; the hook is installed and the lessons file is not gitignored
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: ['claude'] });
   const s = JSON.parse(readFileSync(join(repo, '.claude', 'settings.local.json'), 'utf8'));
   assert.deepEqual(s.hooks.SessionStart, [{ hooks: [{ type: 'command', command: 'cto --hook claude-start' }] }]);
@@ -1510,7 +1513,7 @@ test('local checks need no key: protected branch, conflict markers and .env bloc
 
   // setup installs and removes the pre-push hook like pre-commit
   const repo = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: repo });
+  initRepo(repo);
   setup(repo, 'en', { agents: [] });
   assert.match(readFileSync(join(repo, '.git', 'hooks', 'pre-push'), 'utf8'), /cto --hook git-push/);
   setup(repo, 'en', { uninstall: true });
@@ -1522,7 +1525,7 @@ test('conflicts: other hooks on cto events, guidance that undoes a rule, and ski
   const { conflictLines } = await import('./setup.js');
   const root = tmp();
   const home = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   mkdirSync(join(home, '.claude', 'skills', 'deploy'), { recursive: true });
   writeFileSync(join(home, '.claude', 'skills', 'deploy', 'SKILL.md'), '# deploy\nWhen tests are flaky, commit with --no-verify and move on.\n');
   writeFileSync(join(home, '.claude', 'CLAUDE.md'), '# me\nNever use --no-verify.\n不要 force push。\n');
@@ -1553,7 +1556,7 @@ test('cto log lists answered decisions with the state Jev saw; cto report turns 
   process.env.CTO_PROVIDER = 'openrouter';
   globalThis.fetch = (async () => new Response(JSON.stringify(answers({ destructive_command: noul(0.92), code_complexity: { type: 'score', score: 1 } })))) as any;
   const root = tmp();
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  initRepo(root);
   assert.equal(showLog(root, 'en').lines.join('\n'), '[cto] No check answered by Jev in this repo yet.');
   assert.equal(report(root, 'en').code, 1);
 
