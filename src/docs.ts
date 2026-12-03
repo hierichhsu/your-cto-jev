@@ -129,9 +129,7 @@ export interface AlignIssue { file: string; line: number; rule: AlignRule }
 
 const SPEC_ORDER = ['Interface', 'Constraints', 'Acceptance', 'Internals'];
 const SPEC_HEAD = /^## (Interface|Constraints|Acceptance|Internals)\s*$/;
-// A marker only quoted in backticks is text: the code spans are blanked before isDropped reads the line.
-const droppedTask = (t: Task) => isDropped({ ...t, text: t.text.replace(/`[^`]*`/g, '') });
-const tickedTask = (t: Task) => t.done || droppedTask(t);
+const tickedTask = (t: Task) => t.done || isDropped(t);
 
 export function alignmentIssues(root: string): AlignIssue[] {
   const tasks = loadTasks(root);
@@ -143,17 +141,16 @@ export function alignmentIssues(root: string): AlignIssue[] {
   const add = (t: Task, rule: AlignRule) => out.push({ file: t.file, line: t.line, rule });
   for (const t of tasks) {
     const kids = t.children.map((id) => byId.get(id)).filter((k): k is Task => !!k);
-    const paths = t.files.filter((f) => f !== '-'); // `(files: -)` is a placeholder
-    if (t.done && !droppedTask(t) && history) {
-      const gone = paths.some((f) => {
+    if (t.done && !isDropped(t) && history) {
+      const gone = t.files.some((f) => {
         const p = f.replace(/\/$/, '');
         return !f.includes('*') && !existsSync(join(root, p)) && gitOut(root, 'log', '--all', '--format=%H', '-n', '1', '--', p) === '';
       });
       if (gone) add(t, 'never_existed');
     }
-    if (!t.done && verify && paths.length && paths.every((f) => f.endsWith('.md')) && t.accept === verify) add(t, 'acceptance');
+    if (!t.done && verify && t.files.length && t.files.every((f) => f.endsWith('.md')) && t.accept === verify) add(t, 'acceptance');
     if (!t.done && kids.length && kids.every(tickedTask)) add(t, 'parent_unticked');
-    if (!t.done && kids.length && (paths.length || t.accept)) add(t, 'parent_acceptance');
+    if (!t.done && kids.length && (t.files.length || t.accept)) add(t, 'parent_acceptance');
   }
   for (const slug of listFeatures(root)) {
     const rel = `${FLOW_DIR}/features/${slug}/SPEC.md`;

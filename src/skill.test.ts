@@ -22,11 +22,11 @@ test('cto-jev docs checks docs/cto_jev/ for alignment: five rule checks, a zero-
   for (const s of ['five rule-based checks', 'Second, the alignment checks on `docs/cto_jev/` itself', 'Never act before the user answers', 'handle every item `cto docs` listed, without waiting for the user', 'subagent_type: "cto-reviewer"', 'the same rule written in two docs (name the doc that owns it)', 'docs that contradict each other', 'docs that disagree with the code', 'SPEC behavior with no test', 'Also run `cto tests`', 'P1 is fixed now', 'text starts `Review finding (docs):`', 'spans features or sits in PRODUCT, ARCHITECTURE, INDEX or README', 'Write one REVIEW.md entry in each feature that got a fix or a task', 'except an edit to a sign-off doc (CONCEPT, PRODUCT or ARCHITECTURE)']) assert.ok(docs.includes(s), s);
   for (const s of ['Severity of a `cto docs` rule finding: P2 by default, P1 when the doc it sits in tells an agent something false that would lead it to wrong work', 'None of the five rules is P1 by itself']) assert.ok(docs.includes(s), s);
   // CONCEPT: P1 fixed now, every P2 and P3 a task; no direct-fix exception
-  assert.ok(!docs.includes('made directly, with no task'), 'no direct-fix exception');
+  assert.ok(!docs.includes('is made directly') && !docs.includes('one-line doc correction'), 'no direct-fix exception');
   assert.ok(docs.indexOf('Severity of a `cto docs` rule finding') >= 0 && docs.indexOf('Every P2 and P3 becomes a task') >= 0 && docs.indexOf('Severity of a `cto docs` rule finding') < docs.indexOf('Every P2 and P3 becomes a task'), 'severity rule comes before the task routing');
   const readme = readFileSync(join(import.meta.dirname, '..', 'README.md'), 'utf8');
   assert.ok(readme.indexOf('P1, fixed now') >= 0 && readme.indexOf('a P2 or P3 becomes a task') > readme.indexOf('P1, fixed now'), 'README says the same as the skill about severity and tasks');
-  assert.ok(!readme.includes('which the agent makes directly'), 'README has no direct-fix exception');
+  assert.ok(!readme.includes('The agent fixes them without asking you'), 'README has no direct-fix exception');
   assert.ok(FLOW_SKILL_TEXT.includes('Every review (docs, alignment, wave, release) ends here.'));
   assert.ok(FLOW_SKILL_TEXT.includes('In the pre-sign-off docs review of `cto-jev init` and `feature` (not the alignment review of `cto-jev docs`) it goes into'), 'the might-be-missing clause is scoped to the pre-sign-off review');
   assert.ok(FLOW_SKILL_TEXT.includes('check that docs/cto_jev/ agrees with itself, the code and the tests'), 'job list in the description');

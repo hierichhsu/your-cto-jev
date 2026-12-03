@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { FLOW_DIR, duplicateIds, featureIndex, indexStale, openTasks, parseTasks, renderIndex, writeIndex } from './flow.js';
+import { FLOW_DIR, duplicateIds, featureIndex, indexStale, openTasks, parseTasks, renderIndex, runsAlone, writeIndex } from './flow.js';
 
 test('openTasks: after: on a parent waits for its children, not its own box; full-width 驗收： is read; duplicate ids found', () => {
   const tasks = parseTasks([
@@ -42,6 +42,21 @@ test('parseTasks: a (files:) value keeps one level of parens in a path, and back
   assert.equal(u.text, 'backticked');
   const [w] = parseTasks('- [ ] A-5 quotes `(files: e2e/)` (files: `src/c.ts`)', 'a', 'TASKS.md');
   assert.deepEqual(w.files, ['src/c.ts'], 'a quoted tag stays text next to a real one');
+});
+
+test('parseTasks: (files: -) is a placeholder, so no caller reads it as a path; a lone backtick in a tag value is a character', () => {
+  const [t] = parseTasks('- [ ] A-6 nothing to touch (files: -)', 'a', 'TASKS.md');
+  assert.deepEqual(t.files, [], 'the placeholder is dropped where the file is parsed');
+  assert.equal(runsAlone(t), true, 'with no files the task runs alone, as brief and the overlap check need');
+  const [u] = parseTasks('- [ ] A-7 odd (files: a`b.ts, src/c.ts)', 'a', 'TASKS.md');
+  assert.deepEqual(u.files, ['a`b.ts', 'src/c.ts'], 'the lone backtick is kept, and the tag is read');
+  assert.equal(u.text, 'odd', 'the tag does not stay in the text');
+});
+
+test('parseTasks: an unclosed tag before many code spans parses at once (no exponential backtracking)', () => {
+  const start = Date.now();
+  parseTasks(`- [ ] A-8 broken (files: src/a.ts, ${'`x` '.repeat(30)}`, 'a', 'TASKS.md');
+  assert.ok(Date.now() - start < 500, `took ${Date.now() - start} ms`);
 });
 
 test('parseTasks reads the acceptance line as the stop check does: indented under its own item, first one only', () => {

@@ -26,7 +26,7 @@ export interface Task {
 
 const ID = /^([A-Z][A-Z0-9]*-\d+(?:\.\d+)*)\b\s*/;
 // A code span is matched first so a tag quoted in one is left alone; a tag value may hold one level of parens (`(tabs)`) and backticked paths.
-const CODE_OR_TAG = /(`[^`]*`)|\s*\((after|files):\s*((?:[^()`]|`[^`]*`|\([^()]*\))*)\)/g;
+const CODE_OR_TAG = /(`[^`]*`)|\s*\((after|files):\s*((?:[^()`]|`[^`]*`|`(?![^`]*`)|\([^()]*\))*)\)/g; // a lone backtick only when no closing one follows: otherwise `a` could match two ways and backtrack exponentially
 const PRIORITY = /\s*\((P[123])\)/;
 const SEQ = /\s*\(seq\)/;
 const list = (s: string) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
@@ -66,7 +66,7 @@ export function parseTasks(text: string, feature: string, file: string): Task[] 
     const text = m[3].slice(idm[0].length)
       .replace(CODE_OR_TAG, (s, code, kind, v) => {
         if (code) return code;
-        (kind === 'after' ? after : files).push(...list(v.replace(/`/g, '')));
+        (kind === 'after' ? after : files).push(...list(v.replace(/`([^`]*)`/g, '$1'))); // a lone backtick stays a character
         return '';
       })
       // Odd parts of the split are inline code: a tag quoted there ("quotes `(seq)`") is text, not a tag.
@@ -78,7 +78,7 @@ export function parseTasks(text: string, feature: string, file: string): Task[] 
       .trim();
     while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
     const parent = stack[stack.length - 1]?.id;
-    const t: Task = { id: idm[1], text, done: m[2] !== ' ', feature, file, line: i + 1, parent, children: [], after, files, ...(priority ? { priority } : {}), ...(seq ? { seq } : {}) };
+    const t: Task = { id: idm[1], text, done: m[2] !== ' ', feature, file, line: i + 1, parent, children: [], after, files: files.filter((f) => f !== '-'), ...(priority ? { priority } : {}), ...(seq ? { seq } : {}) };
     if (parent) tasks.find((p) => p.id === parent)?.children.push(t.id);
     tasks.push(t);
     open = { task: t, indent };
