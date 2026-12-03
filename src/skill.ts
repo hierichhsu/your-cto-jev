@@ -293,7 +293,8 @@ Two more tags, on any task:
 - A task's acceptance is the lightest command that shows it works (a build, a smoke test that the app starts and answers), or \`manual: <what to try> @ <where>\` for what the user sees. Write no end-to-end harness, and no unit or database test beyond what that acceptance needs.
 - Trouble with the test setup itself (a flaky harness, a test database that crashes) becomes a \`platform\` task for the build stage, not work now.
 - Every \`cto-reviewer\` dispatch prompt says \`stage: prototype\`. Wrong behavior, security holes, secrets and data loss are still P1.
-- When the user can walk the main path, put "switch to build?" in the run's final report. The user decides; only then set \`"stage": "build"\` and plan the tests the main path needs.
+- Below P1, nothing is cleaned up yet. In every review (wave, docs, release) P1s are fixed as usual, but P2s and P3s become no task: write them under \`Left for the user:\` in that review's REVIEW.md entry. There are no cleanup waves: never dispatch a finding task below P1 (text starting \`Review finding (\` with \`(P2)\` or \`(P3)\`); count them as waiting on the user, not as Ready work. The whole unit and end-to-end suites run only in the release.
+- When the user can walk the main path, put "switch to build?" in the run's final report. The user decides; only then set \`"stage": "build"\`, turn the \`Left for the user:\` items in each feature's REVIEW.md that still hold into finding tasks, and plan the tests the main path needs.
 
 ## cto-jev work
 

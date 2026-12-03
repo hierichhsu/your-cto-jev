@@ -270,6 +270,8 @@ test('stage prototype: the skill keeps tests light until the user can walk the m
   assert.ok(stage.includes('"stage": "prototype"') && stage.includes('without it the stage is `build`'));
   assert.ok(stage.includes('Write no end-to-end harness') && stage.includes('becomes a `platform` task for the build stage'));
   assert.ok(stage.includes('"switch to build?"') && stage.includes('The user decides'));
+  assert.ok(stage.includes('P2s and P3s become no task') && stage.includes('There are no cleanup waves') && stage.includes('never dispatch a finding task below P1'), 'prototype parks findings below P1');
+  assert.ok(stage.includes('suites run only in the release') && stage.includes('into finding tasks'), 'whole suites at release only; switching to build turns the noted findings into tasks');
   assert.ok(FLOW_SKILL_TEXT.includes('names the wave\'s task ids, `stage: prototype` when brief shows it'));
   assert.ok(AGENT_FILES['cto-reviewer.md'].includes('If the prompt says `stage: prototype`, a missing or thin test is no finding at all') && AGENT_FILES['cto-reviewer.md'].includes('a test that is there must not pass on broken behavior'), 'thin is fine, a test that passes on broken behavior is not');
 });
