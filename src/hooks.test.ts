@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -156,7 +156,7 @@ const wire = (root: string, settings: string) => {
   writeFileSync(join(root, settings), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'cto --hook x-stop' }] }] } }));
 };
 /** A committed flow repo with src/ and Claude Code wired; the brain stays out of git, as setup leaves it. */
-function gateRepo(cfg: object = {}, settings = '.claude/settings.local.json', base = true) {
+function buildGateRepo(cfg: object, settings: string, base: boolean) {
   const root = flowRepo();
   mkdirSync(join(root, 'src'));
   writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
@@ -167,6 +167,23 @@ function gateRepo(cfg: object = {}, settings = '.claude/settings.local.json', ba
   git(root, 'add', '.');
   if (base) git(root, 'commit', '-qm', 'base');
   return root;
+}
+// One template per distinct setup, initialised once; each test gets its own copy, so no test sees another's changes.
+const gateTemplates = new Map<string, string>();
+function gateRepo(cfg: object = {}, settings = '.claude/settings.local.json', base = true) {
+  const key = JSON.stringify([cfg, settings, base]);
+  let template = gateTemplates.get(key);
+  if (!template) gateTemplates.set(key, (template = buildGateRepo(cfg, settings, base)));
+  const root = mkdtempSync(join(tmpdir(), 'cto-'));
+  cpSync(template, root, { recursive: true, preserveTimestamps: true }); // timestamps kept, so the copied index still matches the files
+  return root;
+}
+/** Runs fn with Date.now moving 1 s per read: the brain lock's 2 s wait ends after a few reads, without sleeping. */
+function withLockClock<T>(fn: () => T): T {
+  const real = Date.now;
+  let t = real();
+  Date.now = () => (t += 1000); // under the 10 s stale threshold for the first several reads, so a live holder is not taken over
+  try { return fn(); } finally { Date.now = real; }
 }
 const commit = (root: string) => gitCommit(stagedDiff(root), { root, lang: 'en' });
 /**
@@ -870,11 +887,13 @@ test('index blobs: a large commit (its pathspec would overflow the command line)
   jevGate(0.1);
   const root = gateRepo();
   const names: string[] = [];
-  for (let i = 0; i < 340; i++) {
+  // 297 names are the fewest whose space-joined pathspec passes the Windows command-line limit (32767 chars); 296 fall short.
+  for (let i = 0; i < 297; i++) {
     const name = `src/${'x'.repeat(100)}${i}.ts`;
     names.push(name);
     writeFileSync(join(root, name), `export const v${i} = ${i};\n`);
   }
+  assert.ok(names.join(' ').length > 32767, 'the pathspec would overflow the command line');
   review(root, 'P3 many files');
   git(root, 'add', '.');
   const out = await commit(root);
@@ -966,7 +985,7 @@ test('brain: a stale lock file is taken over; a fresh one is waited for and left
   assert.ok(!readdirSync(root).some((f) => f.includes('.stale-')), 'the renamed file is removed, not left beside the brain');
 
   writeFileSync(lock, ''); // a live holder: fn still runs after the short wait, and the lock is not ours to remove
-  withBrainLock(root, () => { ran = true; });
+  withLockClock(() => withBrainLock(root, () => { ran = true; }));
   assert.ok(existsSync(lock), 'the other holder\'s lock is left alone');
   rmSync(lock);
 
@@ -1162,7 +1181,7 @@ test('brain lock: a stale lock refreshed while it is moved aside goes back to it
   const old = new Date(Date.now() - 60_000);
   utimesSync(lock, old, old);
   let ran = false;
-  withBrainLock(root, () => { ran = true; }, (aside) => { const now = new Date(); utimesSync(aside, now, now); }); // refreshed meanwhile
+  withLockClock(() => withBrainLock(root, () => { ran = true; }, (aside) => { const now = new Date(); utimesSync(aside, now, now); })); // refreshed meanwhile
   assert.ok(ran, 'fn still runs, unlocked, after the wait');
   assert.equal(readFileSync(lock, 'utf8'), 'holder', 'the holder\'s lock is back in place');
   assert.ok(!readdirSync(root).some((f) => f.includes('.stale-')), 'nothing left beside it');
@@ -1366,11 +1385,11 @@ test('brain lock: a takeover puts the stale lock back only when the lock path is
   writeFileSync(lock, 'old');
   const old = new Date(Date.now() - 60_000);
   utimesSync(lock, old, old);
-  withBrainLock(root, () => undefined, (aside) => {
+  withLockClock(() => withBrainLock(root, () => undefined, (aside) => {
     // Meanwhile another hook refreshed the moved file and took the lock path itself.
     utimesSync(aside, new Date(), new Date());
     writeFileSync(lock, 'other');
-  });
+  }));
   assert.equal(readFileSync(lock, 'utf8'), 'other', 'the other hook\'s lock is left alone');
   assert.ok(readdirSync(root).some((f) => f.includes('.stale-')), 'the moved file stays beside it');
 });

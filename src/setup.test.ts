@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -9,7 +9,7 @@ import { DEFAULT_MODELS, credentialsPath, loadConfig, loadPrefs, modelsPrefs, sa
 import { MSG, driftCheck } from './models.js';
 import { AGENT_FILES, FLOW_RULE, FLOW_SKILL_PATH, FLOW_SKILL_TEXT, RULES_BLOCK, SKILL_MARK, rulesBlock, staleGuidance } from './skill.js';
 import { FLOW_SKELETON, appendBlock, applyModelsChange, claudeStart, docsPublisher, isSetUp, modelsChange, modelsCommand, planSetup, prefsSaveError, removeBlock, setup, userModelsHook } from './setup.js';
-import { missingHooks, wiredAgents } from './setup.js';
+import { clearIgnoreCache, ignoredByGit, missingHooks, missingIgnores, wiredAgents } from './setup.js';
 import { setupUI } from './setupui.js';
 
 // a developer's global core.hooksPath or commit.gpgsign must not reach the temp repos; child git inherits process.env
@@ -18,9 +18,12 @@ writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never touch the user's real keys and prefs
 
+// git init costs about 0.1 s on Windows and runs in every test: init once, copy a fresh repo per test
+const template = mkdtempSync(join(tmpdir(), 'cto-setup-template-'));
+execFileSync('git', ['init', '-q'], { cwd: template });
 const repo = () => {
   const root = mkdtempSync(join(tmpdir(), 'cto-setup-'));
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  cpSync(template, root, { recursive: true });
   return root;
 };
 
@@ -101,7 +104,10 @@ test('setup .gitignore: an unwritable tmp dir falls back to exact lines instead 
   const gone = join(root, 'no-such-dir');
   Object.assign(process.env, { TEMP: gone, TMP: gone, TMPDIR: gone });
   try {
+    clearIgnoreCache(); // an earlier test may have asked git about the same text; the fallback must be reached
     assert.ok(planSetup(root, ['claude'], false, '').some((c) => c.path === '.gitignore'), 'the block is still planned');
+    // Git would see *.tmp cover the brain's temp file; the exact-line fallback does not, so this proves the fallback ran
+    assert.ok(missingIgnores('*.tmp\n').includes('.cto-brain.json.*tmp'), 'fallback answers with exact lines');
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
@@ -469,6 +475,14 @@ test('setup .gitignore: an entry the user ignores and then re-includes with ! is
   setup(root, 'en', { agents: [] });
   const block = readFileSync(join(root, '.gitignore'), 'utf8').split('YOUR CTO JEV START')[1];
   assert.match(block, /^\.cto-brain\.json$/m);
+});
+
+test('ignoredByGit: one call answers every path; mixed, none and empty lists', () => {
+  const root = repo();
+  writeFileSync(join(root, '.gitignore'), '*.log\nbuild/\n');
+  assert.deepEqual(ignoredByGit(root, ['a.log', 'CLAUDE.md', 'build/x.js', 'src/b.ts']), ['a.log', 'build/x.js'], 'mixed: only the matching paths, in the order given');
+  assert.deepEqual(ignoredByGit(root, ['CLAUDE.md', 'src/b.ts']), [], 'none ignored');
+  assert.deepEqual(ignoredByGit(root, []), [], 'no paths');
 });
 
 // ---------- the model split: SessionStart output, the user-level hook, cto models, setup (MOD-3) ----------
