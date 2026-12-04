@@ -55,11 +55,6 @@ const ANY_LANG_TEST = /(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go)|[^/]*_spec\.rb|
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
-/**
- * IGNORE_BODY entries the repo's own .gitignore does not already cover outside our block: an exact line, or any rule there
- * git says matches (`.claude/` covers `.claude/settings.local.json`). Global excludesFile and .git/info/exclude do not
- * count; linters like biome never read them. shortcut: a rule in a nested .gitignore does not count either.
- */
 // The scratch repo's answer depends only on the user's lines, so each distinct text is asked once per process.
 const ignoreAnswers = new Map<string, string>();
 
@@ -68,6 +63,11 @@ export function clearIgnoreCache(): void {
   ignoreAnswers.clear();
 }
 
+/**
+ * IGNORE_BODY entries the repo's own .gitignore does not already cover outside our block: an exact line, or any rule there
+ * git says matches (`.claude/` covers `.claude/settings.local.json`). Global excludesFile and .git/info/exclude do not
+ * count; linters like biome never read them. shortcut: a rule in a nested .gitignore does not count either.
+ */
 export function missingIgnores(text: string): string[] {
   const outside = removeBlock(text);
   const have = new Set(outside.split(/\r?\n/).map((l) => l.trim()));
@@ -514,9 +514,13 @@ export function missingHooks(root: string): string[] {
  */
 export function ignoredByGit(root: string, paths: string[]): string[] {
   if (!paths.length) return [];
-  // One git call for all paths: -z keeps odd names unquoted. Exit 1 (none ignored) and any git failure both mean none.
+  // One git call for all paths: -z keeps odd names unquoted. Exit 1 means none is ignored.
   let out: string;
-  try { out = execFileSync('git', ['check-ignore', '-z', '--stdin'], { cwd: root, input: paths.join('\0'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }); } catch { return []; }
+  try { out = execFileSync('git', ['check-ignore', '-z', '--stdin'], { cwd: root, input: paths.join('\0'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }); } catch (e) {
+    if ((e as { status?: number }).status === 1) return [];
+    // git aborts the whole batch on one path it refuses (beyond a symlink, inside a submodule): ask per path so only that one is lost.
+    return paths.length > 1 ? paths.filter((p) => ignoredByGit(root, [p]).length > 0) : [];
+  }
   const ignored = new Set(out.split('\0'));
   return paths.filter((p) => ignored.has(p));
 }

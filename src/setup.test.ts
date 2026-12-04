@@ -483,6 +483,8 @@ test('ignoredByGit: one call answers every path; mixed, none and empty lists', (
   assert.deepEqual(ignoredByGit(root, ['a.log', 'CLAUDE.md', 'build/x.js', 'src/b.ts']), ['a.log', 'build/x.js'], 'mixed: only the matching paths, in the order given');
   assert.deepEqual(ignoredByGit(root, ['CLAUDE.md', 'src/b.ts']), [], 'none ignored');
   assert.deepEqual(ignoredByGit(root, []), [], 'no paths');
+  // git aborts the whole batch on a path outside the repo; the other paths must still be answered.
+  assert.deepEqual(ignoredByGit(root, ['a.log', '../outside.log', 'build/x.js']), ['a.log', 'build/x.js'], 'one refused path loses only itself');
 });
 
 // ---------- the model split: SessionStart output, the user-level hook, cto models, setup (MOD-3) ----------
