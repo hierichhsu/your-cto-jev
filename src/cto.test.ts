@@ -280,15 +280,7 @@ test('setup installs idempotently and uninstall restores exactly', () => {
   assert.ok(!existsSync(join(fresh, '.git', 'hooks', 'pre-commit')));
   for (const d of ['.claude', '.cursor', '.gemini', '.codex']) assert.ok(!existsSync(join(fresh, d)), d);
   assert.ok(!existsSync(join(fresh, '.gitignore')));
-
-  // an exit 0 in the user's hook: cto's block is appended after the user's lines, so an exit 0 above it means it never runs,
-  // and that is said for every hook
-  const early = tmp();
-  initRepo(early);
-  writeFileSync(join(early, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 0\n');
-  assert.match(setup(early, 'en', { agents: [] }).lines.join('\n'), /pre-commit has an exit 0 before the cto block/);
-  writeFileSync(join(early, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n');
-  assert.match(setup(early, 'en', { agents: [] }).lines.join('\n'), /exit 0 before the cto block/);
+  // where the block goes around a user's exit, and the warning, are tested in setup.test.ts
 });
 
 test('setup: a failing command after the cto block still blocks the commit', () => {
