@@ -295,3 +295,36 @@ test('test plan: SPEC has a Tests section, feature asks which test covers each s
   for (const s of ['`cto tests` lists as `unplanned` (when `test_plan` is on)', 'prototype tests that check the screen, duplicates', 'Only the files the user picks are deleted', "Tests deleted with the user's approval (<YYYY-MM-DD>): <file paths>", 'then make one commit with only the deleted tests, the plan lines removed for them and that REVIEW.md line', "whole-file deletions on it are the user's decision, not findings"]) assert.ok(release.includes(s), s);
   assert.ok(release.indexOf('Tests deleted with the user') < release.indexOf('Then prepare the merge'), 'the deletion record is written before the merge is prepared');
 });
+
+test('work: a ticked task needs a cto red proof, and a test that fails on the old code is fixed before the tick', () => {
+  const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
+  assert.ok(work.includes('only after `cto red <id>` (with `--base <commit>` when the wave was already committed) exits 0'), 'cto red before the tick');
+  assert.ok(work.includes('fix the test so it fails without the change'), 'an unproven test is fixed, not ticked');
+});
+
+test('work: no-red is the only exemption from cto red, with its reason in the wave REVIEW.md, and manual, dropped and prototype tasks need none', () => {
+  const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
+  assert.ok(work.includes('gets `(no-red: <reason>)` on its line, with the reason in the wave\'s REVIEW.md entry'), 'no-red line and REVIEW.md reason');
+  assert.ok(work.includes('manual and dropped tasks need no `cto red`, and neither does `stage: prototype`'), 'manual, dropped and prototype are exempt');
+});
+
+test('tasks: a Tests line is written only after reading the existing test files, which get extended rather than duplicated', () => {
+  const tasks = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev tasks'), FLOW_SKILL_TEXT.indexOf('## cto-jev work'));
+  assert.ok(tasks.includes('Before writing a `## Tests` line, read the feature\'s existing test files (those in `## Tests` and under its `(files:)` folders)'), 'read existing tests first');
+  assert.ok(tasks.includes('a scenario an existing file already covers is extended there, not given a new file'), 'extend, do not add a file');
+  assert.ok(tasks.includes('Overlapping or needless tests found on the way are listed for the user'), 'overlap reported to the user');
+});
+
+test('release: every acceptance command cto tests lists to re-run is run again, and a failing one becomes a P1 task', () => {
+  const release = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev release'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
+  assert.ok(release.includes('Re-run every acceptance command that `cto tests` lists to re-run'), 're-run list');
+  assert.ok(release.includes('one that fails becomes a P1 task'), 'failure is P1');
+});
+
+test('work: a sub-agent may extend an existing test file in its (files:), so the tasks rule to extend existing tests is not contradicted', () => {
+  const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('## Review findings'));
+  assert.ok(work.includes('writes or extends only the test files in its `(files:)`'), 'extending allowed');
+  assert.ok(work.includes('A test file two tasks of one wave would touch is a `(seq)` task'), 'shared test file runs alone');
+  assert.ok(!work.includes('writes its own new test file'), 'old new-file-only rule gone');
+  assert.ok(!work.includes('Nobody appends to a shared test file'), 'old no-append rule gone');
+});
