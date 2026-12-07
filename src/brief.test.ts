@@ -203,3 +203,59 @@ test('flowIssues: a clean flow yields nothing, a long list is capped at 12 lines
   assert.equal(issues[12], '… 3 more');
   assert.match(brief(many).join('\n'), /^Flow issues · 15$/m);
 });
+
+test('brief Tests line: test lines against code lines, one-decimal ratio, !! in prototype when tests outnumber code', () => {
+  const tline = (files: Record<string, string>, cfg = '{}') => brief(repo({ '.cto.json': cfg, ...files })).join('\n');
+  const SENT = '  tests outnumber code: the release runs the test audit';
+  const PLAN = '  the final report asks whether to turn on test_plan';
+
+  // the last test line has no \n, so it counts: 3 test lines, 2 code lines
+  const pair = { 'src/x.ts': 'a\nb\n', 'src/x.test.ts': 'a\nb\nc' };
+  assert.match(tline(pair), /^Tests  3 \/ 2 lines \(1\.5×\)$/m);
+  assert.ok(tline(pair, '{"stage":"prototype","test_plan":true}').includes(`Tests  3 / 2 lines (1.5×)  !!\n${SENT}\n`));
+  assert.ok(!tline(pair, '{"stage":"prototype","test_plan":true}').includes(PLAN), 'test_plan on: no plan sentence');
+  assert.ok(tline(pair, '{"stage":"prototype"}').includes(`Tests  3 / 2 lines (1.5×)  !!\n${SENT}\n${PLAN}`), 'test_plan off: the plan sentence too');
+  assert.doesNotMatch(tline(pair), /!!/, 'build never gets !!');
+
+  // not rounded: 201 over 200 is over, 200 over 200 is not
+  const even = { 'src/c.ts': 'x\n'.repeat(200), 'src/c.test.ts': 'x\n'.repeat(200) };
+  assert.match(tline(even, '{"stage":"prototype"}'), /^Tests  200 \/ 200 lines \(1\.0×\)$/m);
+  assert.doesNotMatch(tline(even, '{"stage":"prototype"}'), /!!/);
+  const over = { 'src/c.ts': 'x\n'.repeat(200), 'src/c.test.ts': `${'x\n'.repeat(200)}y` };
+  assert.match(tline(over, '{"stage":"prototype"}'), /^Tests  201 \/ 200 lines \(1\.0×\)  !!$/m);
+
+  // no code lines: no ratio, still !! in prototype
+  assert.match(tline({ 'src/c.test.ts': 'x\n' }, '{"stage":"prototype"}'), /^Tests  1 \/ 0 lines  !!$/m);
+  assert.match(tline({ 'src/c.test.ts': 'x\n' }), /^Tests  1 \/ 0 lines$/m);
+
+  // no lines on either side: no line at all
+  assert.ok(!tline({ 'README.md': 'x\n', 'src/e.test.ts': '' }).split('\n').some((l) => l.startsWith('Tests  ')));
+
+  // helpers under e2e/ and built output are not counted; an untracked file is not either
+  assert.match(tline({ 'src/a.ts': 'x\n', 'src/a.test.ts': 'x\n', 'e2e/helpers.ts': 'x\n'.repeat(50), 'dist/a.js': 'x\n'.repeat(9) }), /^Tests  1 \/ 1 lines \(1\.0×\)$/m);
+  const root = repo({ 'src/a.ts': 'x\n' });
+  writeFileSync(join(root, 'src/u.test.ts'), 'x\n'.repeat(99));
+  assert.match(brief(root).join('\n'), /^Tests  0 \/ 1 lines \(0\.0×\)$/m, 'untracked files are not counted');
+});
+
+test('brief Tests line: over 3000 test and code files it counts files and reads none', () => {
+  const files = Object.fromEntries(Array.from({ length: 3001 }, (_, i) => [`src/t${i}.test.ts`, 'x\n']));
+  const b = brief(repo({ ...files, 'src/c.ts': 'x\n', '.cto.json': '{"stage":"prototype"}' })).join('\n');
+  assert.match(b, /^Tests  3001 \/ 1 files  !!$/m);
+  assert.ok(!/^Tests .* lines/m.test(b));
+});
+
+test('flowIssues: test_plan on, an open command-accepted task and no ## Tests in its SPEC is an issue; a heading alone, manual-only, done tasks or test_plan off are not', () => {
+  const plan = (spec: string, task: string, cfg = '{"test_plan":true}', lang: 'en' | 'zh-TW' = 'en') => flowIssues(repo({
+    '.cto.json': cfg, 'src/ui/x.ts': '', [`${F}/ui/CONCEPT.md`]: CONCEPT, [`${F}/ui/SPEC.md`]: spec, [`${F}/ui/TASKS.md`]: task, [`${F}/ui/REVIEW.md`]: '',
+  }), lang);
+  const MISSING = 'features/ui/SPEC.md: no ## Tests, but open tasks have command acceptance; plan the test files first';
+  const cmd = '- [ ] UI-1 Screen (files: src/ui/)\n      accept: npm test -- ui\n';
+  assert.ok(plan(SPEC, cmd).includes(MISSING));
+  assert.ok(plan(SPEC, cmd, '{"test_plan":true}', 'zh-TW').includes('features/ui/SPEC.md 沒有 ## Tests，但有未勾的 task 用指令驗收；先寫測試規劃'), 'zh-TW text');
+  assert.ok(!plan(`${SPEC}## Tests\n`, cmd).includes(MISSING), 'a heading alone counts as present');
+  assert.ok(!plan(SPEC, cmd, '{}').includes(MISSING), 'test_plan off');
+  assert.ok(!plan(SPEC, '- [ ] UI-1 Screen (files: src/ui/)\n      accept: manual: the list @ /ui\n').includes(MISSING), 'manual only');
+  assert.ok(!plan(SPEC, '- [x] UI-1 Screen (files: src/ui/)\n      accept: npm test -- ui\n').includes(MISSING), 'all ticked');
+  assert.ok(!plan(SPEC, '- [ ] UI-1 Screen (files: src/ui/)\n').includes(MISSING), 'no acceptance line');
+});
