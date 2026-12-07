@@ -81,7 +81,7 @@ test('the flow skill hands docs over with a Review: line, signs via hook or the 
   assert.ok(!t.includes('they set \`Status: approved\`'), 'the user no longer hand-sets approved in Claude Code');
   assert.equal(t.match(/complete: send a review handoff/g)?.length, 2, 'init and feature both stop with a handoff');
   assert.ok(t.includes('which business rules, error cases, roles/permissions or data cases are missing'), 'docs review third question');
-  for (const s of ['\`## Constraints\`, \`## Acceptance\`, \`## Internals\`', 'expected result a script can check', '(look)', 'not your guess', 'end-to-end test command']) assert.ok(t.includes(s), s);
+  for (const s of ['\`## Constraints\`, \`## Acceptance\`, \`## Tests\`, \`## Internals\`', 'expected result a script can check', '(look)', 'not your guess', 'end-to-end test command']) assert.ok(t.includes(s), s);
   assert.ok(t.includes('At most three rounds per review') && t.includes('If P1s remain after round three') && !t.includes('Do not loop'));
 });
 
@@ -276,4 +276,22 @@ test('stage prototype: the skill keeps tests light until the user can walk the m
   assert.ok(stage.includes('turn the `Left for the user (prototype):` items') && stage.includes('other `Left for the user:` items stay as they are'), 'switching to build turns only the prototype notes into tasks');
   assert.ok(FLOW_SKILL_TEXT.includes('names the wave\'s task ids, `stage: prototype` when brief shows it'));
   assert.ok(AGENT_FILES['cto-reviewer.md'].includes('If the prompt says `stage: prototype`, a missing or thin test is no finding at all') && AGENT_FILES['cto-reviewer.md'].includes('a test that is there must not pass on broken behavior'), 'thin is fine, a test that passes on broken behavior is not');
+});
+
+test('test plan: SPEC has a Tests section, feature asks which test covers each scenario, sub-agents and the wave review stay inside the plan', () => {
+  const t = FLOW_SKILL_TEXT;
+  const feature = t.slice(t.indexOf('## cto-jev feature'), t.indexOf('## cto-jev tasks'));
+  for (const s of ['Name the test file and its layer (unit, db or e2e) that verifies each Acceptance scenario and each business rule', 'SPEC.md: no `Status:` line; `## Interface`, `## Constraints`, `## Acceptance`, `## Tests`, `## Internals`, in this order.', 'A heading with no lines means the feature plans no tests', '- `e2e/customers/` · e2e · Acceptance "375px no horizontal scroll"', 'A folder path ends with `/`']) assert.ok(feature.includes(s), s);
+  assert.ok(feature.includes('Changes only the SPEC (`## Interface`, `## Constraints`, `## Acceptance`, `## Tests`, `## Internals`)'), 'the SPEC-only change lists Tests');
+  assert.ok(FLOW_SKILL_TEXT.includes('how: Interface, Constraints, Acceptance, Tests, Internals'), 'the layout tree lists Tests');
+  const tasks = t.slice(t.indexOf('## cto-jev tasks'), t.indexOf('## cto-jev work'));
+  assert.ok(tasks.includes("Each child's test file must already be in the feature's `## Tests`; to write another, add its plan line first."), 'tasks: every child test file is planned');
+  const work = t.slice(t.indexOf('## cto-jev work'), t.indexOf('### cto-jev work all'));
+  for (const s of ["the feature's SPEC.md and its `## Tests`", 'only planned ones: the files in `## Tests`', 'you add its plan line first', 'traces to an Acceptance scenario or a CONCEPT rule, and that no two lines test the same thing', 'The split also updates the moved paths in `## Tests` in the same commit.']) assert.ok(work.includes(s), s);
+  assert.ok(t.slice(t.indexOf('### cto-jev work all'), t.indexOf('## Review findings')).includes('`## Acceptance`, `## Tests`, `## Internals`'), 'work all lists Tests');
+  const stage = t.slice(t.indexOf('## Stage'), t.indexOf('## cto-jev work'));
+  for (const s of ['Tests cover business logic only: calculations, API rules, permissions, data and migrations', 'is a `manual` screenshot, not a test', 'screen tests come after the switch to build', 'put "turn on test_plan?" in the run\'s final report menu', 'in the same commit as `"test_plan": true`', 'the rest go on the next release\'s deletion list']) assert.ok(stage.includes(s), s);
+  const release = t.slice(t.indexOf('## cto-jev release'), t.indexOf('## cto-jev docs'));
+  for (const s of ['`cto tests` lists as `unplanned` (when `test_plan` is on)', 'prototype tests that check the screen, duplicates', 'Only the files the user picks are deleted', "Tests deleted with the user's approval (<YYYY-MM-DD>): <file paths>", 'then make one commit with only the deleted tests, the plan lines removed for them and that REVIEW.md line', "whole-file deletions on it are the user's decision, not findings"]) assert.ok(release.includes(s), s);
+  assert.ok(release.indexOf('Tests deleted with the user') < release.indexOf('Then prepare the merge'), 'the deletion record is written before the merge is prepared');
 });

@@ -127,8 +127,8 @@ export async function docsReport(root: string, ctx: EvalCtx): Promise<string[]> 
 export type AlignRule = 'never_existed' | 'acceptance' | 'parent_unticked' | 'parent_acceptance' | 'spec_order';
 export interface AlignIssue { file: string; line: number; rule: AlignRule }
 
-const SPEC_ORDER = ['Interface', 'Constraints', 'Acceptance', 'Internals'];
-const SPEC_HEAD = /^## (Interface|Constraints|Acceptance|Internals)\s*$/;
+const SPEC_ORDER = ['Interface', 'Constraints', 'Acceptance', 'Tests', 'Internals'];
+const SPEC_HEAD = /^## (Interface|Constraints|Acceptance|Tests|Internals)\s*$/;
 const tickedTask = (t: Task) => t.done || isDropped(t);
 
 export function alignmentIssues(root: string): AlignIssue[] {

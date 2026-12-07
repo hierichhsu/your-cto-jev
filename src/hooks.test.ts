@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { agents } from './agents.js';
-import { loadBrain, renameWithRetry, saveBrain, saveKeeping, withBrainLock } from './brain.js';
+import { loadBrain, loadConfig, renameWithRetry, saveBrain, saveKeeping, withBrainLock } from './brain.js';
 import { FLOW_DIR } from './flow.js';
-import { adrQuestion, agentGuard, agentPre, driftContext, gitCommit, gitPush, recordReview, REVIEWS_KEPT, stagedDiff, treeHash } from './hooks.js';
+import { adrQuestion, agentGuard, agentPre, driftContext, gitCommit, gitPush, Q, recordReview, reviewDiff, REVIEWS_KEPT, stagedDiff, treeHash } from './hooks.js';
 
 process.env.CTO_NO_UPDATE_CHECK = '1';
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or write the user's real keys and prefs
@@ -1869,4 +1869,42 @@ test('heredoc: python3.12, node.exe, bash.exe and py are shells by base name: a 
   for (const cmd of ['python3.12', 'node.exe', 'bash.exe', 'py']) {
     assert.equal((await pre(root, `${cmd} <<'EOF'\nrm -rf docs/cto_jev\nEOF`)).code, 2, cmd);
   }
+});
+
+test('test_tampering: a whole test file on a user-approved deletion list dated 0 to 7 days ago reaches Jev with its line; unlisted, older and future-dated approvals do not', async () => {
+  const root = flowRepo();
+  writeFileSync(join(root, FLOW_DIR, 'features', 'pay', 'REVIEW.md'), [
+    "Tests deleted with the user's approval (2026-12-05): src/pay/a.test.ts, src/pay/b.test.ts",
+    "Tests deleted with the user's approval (2026-11-30): src/pay/edge.test.ts",
+    "Tests deleted with the user's approval (2026-11-29): src/pay/eight.test.ts",
+    "Tests deleted with the user's approval (2026-12-09): src/pay/future.test.ts",
+  ].join('\n') + '\n');
+  process.env.OPENROUTER_API_KEY = 'k';
+  process.env.CTO_PROVIDER = 'openrouter';
+  let sent: any[] = [];
+  globalThis.fetch = (async (_u: string, init: any) => {
+    const body = JSON.parse(init.body);
+    sent.push(body);
+    const a = Object.fromEntries(Object.entries(body.questions).map(([k, q]: [string, any]) => [k, q.type === 'score' ? { type: 'score', score: 0.1 } : noul(0.1)]));
+    return new Response(JSON.stringify(answers(a)));
+  }) as any;
+  const cfg = loadConfig(root);
+  const brain = loadBrain(root);
+  const now = new Date(2026, 11, 7, 12).getTime(); // 2026-12-07, local noon
+  const tampering = async (path: string) => {
+    sent = [];
+    const diff = `diff --git a/${path} b/${path}\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-test('x', () => {});\n`;
+    await reviewDiff(diff, cfg, brain, 'en', () => now, 'commit', root);
+    return sent.find((b) => b.questions.test_tampering)?.state ?? '';
+  };
+  const LINE = "Tests deleted with the user's approval";
+
+  const whole = await tampering('src/pay/a.test.ts');
+  assert.ok(whole.includes(`${LINE} (2026-12-05): src/pay/a.test.ts, src/pay/b.test.ts\n`), 'listed whole file: its approval line is attached');
+  assert.ok(whole.includes('User-approved test deletions'), 'the attached lines carry the label');
+  assert.ok((await tampering('src/pay/edge.test.ts')).includes(`${LINE} (2026-11-30)`), 'exactly 7 days ago still counts');
+  assert.ok(!(await tampering('src/pay/eight.test.ts')).includes(LINE), '8 days ago does not');
+  assert.ok(!(await tampering('src/pay/future.test.ts')).includes(LINE), 'a future date does not');
+  assert.ok(!(await tampering('src/pay/c.test.ts')).includes(LINE), 'a test file on no line gets no attachment');
+  assert.match(Q.test_tampering.instructions, /lists on the user-approved deletion list is not tampering/);
 });

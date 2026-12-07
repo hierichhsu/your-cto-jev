@@ -244,6 +244,15 @@ test('cto docs alignment: SPEC headings out of Interface, Constraints, Acceptanc
   assert.deepEqual(alignmentIssues(repo), [{ file: 'docs/cto_jev/features/spec-bad/SPEC.md', line: 3, rule: 'spec_order' }]);
 });
 
+test('cto docs alignment: SPEC Tests before Acceptance is listed; Tests between Acceptance and Internals is not; a missing Tests is fine', () => {
+  const { repo } = alignRepo({
+    'docs/cto_jev/features/tests-early/SPEC.md': '# S\n## Interface\n## Tests\n## Acceptance\n## Internals\n',
+    'docs/cto_jev/features/tests-mid/SPEC.md': '# S\n## Interface\n## Acceptance\n## Tests\n## Internals\n',
+    'docs/cto_jev/features/tests-none/SPEC.md': '# S\n## Interface\n## Acceptance\n## Internals\n',
+  });
+  assert.deepEqual(alignmentIssues(repo), [{ file: 'docs/cto_jev/features/tests-early/SPEC.md', line: 4, rule: 'spec_order' }]);
+});
+
 test('cto docs alignment: a clean docs/cto_jev/ prints no section', async () => {
   const { repo } = alignRepo({ [TASKS]: '- [x] DOC-40 done (files: README.md)\n- [ ] DOC-41 open (files: src/x.ts)\n', 'README.md': '# r\n', 'src/x.ts': '' });
   assert.deepEqual(alignmentIssues(repo), []);

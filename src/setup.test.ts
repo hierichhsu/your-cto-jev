@@ -153,6 +153,28 @@ test('setup --flow: a docs site generator config gets a reminder to exclude docs
   assert.equal(run(false), off, 'flow off: no reminder even with the file');
 });
 
+test('setup --flow in a new project: .cto.json is prototype with test_plan on; SPEC skeleton has an empty ## Tests', () => {
+  const root = repo();
+  assert.equal(setup(root, 'en', { agents: ['claude'], flow: true }).code, 0);
+  const cfg = JSON.parse(readFileSync(join(root, '.cto.json'), 'utf8'));
+  assert.equal(cfg.stage, 'prototype');
+  assert.equal(cfg.test_plan, true, 'a new project plans its tests from the start');
+  const spec = readFileSync(join(root, 'docs/cto_jev/features/platform/SPEC.md'), 'utf8');
+  assert.ok(spec.includes('## Constraints\n\n## Tests\n\n## Internals\n'), 'Tests sits between Constraints and Internals, empty');
+});
+
+test('setup --flow in an existing repo with a tracked test file: .cto.json gets no test_plan and no stage', () => {
+  const root = repo();
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src/a.test.ts'), 'export {};\n');
+  execFileSync('git', ['add', 'src/a.test.ts'], { cwd: root });
+  assert.equal(setup(root, 'en', { agents: ['claude'], flow: true }).code, 0);
+  const cfg = JSON.parse(readFileSync(join(root, '.cto.json'), 'utf8'));
+  assert.ok(!('test_plan' in cfg), 'the user decides test_plan for an existing repo');
+  assert.ok(!('stage' in cfg), 'an existing repo is not a prototype');
+  assert.ok(readFileSync(join(root, 'docs/cto_jev/features/platform/SPEC.md'), 'utf8').includes('## Tests\n'), 'the skeleton still gets ## Tests');
+});
+
 // ---------- the flow step in the interactive setup, driven by keystrokes through clack ----------
 const KEY = { down: '\x1b[B', right: '\x1b[C', space: ' ', enter: '\r', esc: '\x1b' };
 async function drive<T>(run: (io: { input: PassThrough; output: Writable }) => Promise<T>, keys: string[]) {

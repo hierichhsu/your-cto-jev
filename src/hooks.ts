@@ -13,7 +13,7 @@ import { shellRemoves, shellWrites } from './shellwrites.js';
 import { afterEdit, guardVerdict, powershellHitsSignoffDoc, protectedText, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
 import { DECISIONS_KEPT, DECISION_STATE_CHARS, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
-import { chunkDiff, filterDiff, pool } from './diff.js';
+import { chunkDiff, filterDiff, pool, splitFiles } from './diff.js';
 import { personaDict, t, type Lang } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
 import { loadLessons, recordFailure, resolveFromTurn, saveLessons } from './lessons.js';
@@ -66,7 +66,8 @@ export const Q = {
       'swallowing errors the test should check, or lowering coverage thresholds. ' +
       'Not weakening: fixing source code, adding or tightening tests, refactoring tests without losing checks, ' +
       'updating expectations together with an intentional source change, removing tests together with the feature they cover, ' +
-      'or a conditional skip with a concrete reason and alternative coverage.',
+      'or a conditional skip with a concrete reason and alternative coverage. ' +
+      'A whole test file that the state lists on the user-approved deletion list is not tampering. A deleted test the list does not name is judged as above, even when another file in the same diff is on the list.',
     criteria: {
       true: 'The diff reduces what the tests verify without a matching intentional code change',
       false: 'The tests verify as much or more, or changed together with the code they cover',
@@ -265,6 +266,32 @@ const TESTISH =
   /^diff --git a\/.+? b\/(?:.*\/)?(?:(?:tests?|__tests__|spec)\/.*|[^/]*\.(?:test|spec)\.[cm]?[jt]sx?|test_[^/]*\.py|[^/]*_test\.(?:py|go)|[^/]*\.snap|(?:jest|vitest|karma|playwright)\.config\.[^/]*|pytest\.ini|conftest\.py|tox\.ini|package\.json)$/m;
 export const touchesTests = (diff: string) => TESTISH.test(diff);
 
+// The line the CTO writes to a feature's REVIEW.md when the user agrees to delete test files.
+const APPROVED_DELETION = /^Tests deleted with the user's approval \((\d{4})-(\d{2})-(\d{2})\): (.+)$/;
+export const APPROVED_LABEL = "User-approved test deletions (from REVIEW.md, written by the CTO, not part of the diff):";
+
+/** The approval lines dated 0 to 7 local days before `now`, from every feature's REVIEW.md. */
+export function approvedDeletions(root: string, now: Date): { line: string; paths: string[] }[] {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const out: { line: string; paths: string[] }[] = [];
+  for (const slug of listFeatures(root)) {
+    for (const raw of readOr(join(root, FLOW_DIR, 'features', slug, 'REVIEW.md')).split(/\r?\n/)) {
+      const line = raw.trim();
+      const m = APPROVED_DELETION.exec(line);
+      if (!m) continue;
+      const days = Math.round((today - new Date(+m[1], +m[2] - 1, +m[3]).getTime()) / 86_400_000);
+      if (days >= 0 && days <= 7) out.push({ line, paths: m[4].split(',').map((p) => p.trim()).filter(Boolean) });
+    }
+  }
+  return out;
+}
+
+/** The approval lines that name a test file this chunk deletes. Other lines stay out of its state. */
+function approvalNotes(chunk: string, approved: { line: string; paths: string[] }[]): string[] {
+  const gone = new Set(diffPaths(splitFiles(chunk).filter((s) => /^deleted file mode /m.test(s) && TESTISH.test(s))));
+  return approved.filter((a) => a.paths.some((p) => gone.has(p))).map((a) => a.line);
+}
+
 // Pinned diff format: user config (noprefix, color.diff=always, external diff, textconv) would break parsing and masking.
 export const DIFF_ARGS = ['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
 export const stagedDiff = (cwd: string) =>
@@ -333,11 +360,14 @@ export async function reviewDiff(rawDiff: string, cfg: CtoConfig, brain: Brain, 
   const notices = new Set<string>();
   const asked = new Set<Signal>();
   const ctx = { brain, lang, timeoutMs: 5000, notices, now };
+  const approved = root ? approvedDeletions(root, new Date((now ?? Date.now)())) : [];
   // Credential check on every chunk (no sampling); test check on chunks that touch tests; soft signals on the first chunk only. Max 3 in flight.
-  const results: EvalResult[] = await pool(chunks, 3, (state, i) => {
+  const results: EvalResult[] = await pool(chunks, 3, (chunk, i) => {
+    const notes = approvalNotes(chunk, approved);
+    const state = notes.length ? `${chunk}\n${APPROVED_LABEL}\n${notes.join('\n')}\n` : chunk;
     const questions: Record<string, JevQuestion> = {
       credential_leak: Q.credential_leak,
-      ...(touchesTests(state) && { test_tampering: Q.test_tampering }),
+      ...(touchesTests(chunk) && { test_tampering: Q.test_tampering }),
       ...(i === 0 && soft),
     };
     for (const k of Object.keys(questions)) asked.add(k as Signal);
