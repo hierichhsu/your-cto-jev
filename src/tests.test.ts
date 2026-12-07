@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { loadBrain } from './brain.js';
-import { isCodeFile, isPlanned, isTestFile, parsePlan, readPlans, relatedPairs, renderTests, runTests, screenTests, specParts, testFiles, unplannedTests, type Plan } from './tests.js';
+import { loadBrain, loadConfig } from './brain.js';
+import { isCodeFile, isPlanned, isTestFile, parsePlan, readPlans, relatedPairs, rerunAcceptance, renderTests, runTests, screenTests, specParts, testFiles, unplannedTests, type Plan } from './tests.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
 process.env.GIT_CONFIG_GLOBAL = join(mkdtempSync(join(tmpdir(), 'cto-gitconfig-')), 'gitconfig');
@@ -166,4 +166,92 @@ test('cto tests: unplanned lists git-tracked test files no SPEC plans, printed f
   } finally {
     if (key !== undefined) process.env.OPENROUTER_API_KEY = key;
   }
+});
+
+const TASKS_PATH = 'docs/cto_jev/features/proof/TASKS.md';
+const GIT_ID = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
+const git = (root: string, ...args: string[]) => execFileSync('git', [...GIT_ID, ...args], { cwd: root, encoding: 'utf8' }).trim();
+function writeFiles(root: string, files: Record<string, string>) {
+  for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), text); }
+}
+/** One commit of `files` on main, in a repo whose HEAD is main; `commit` adds more on the current branch. */
+function gitRepo(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'cto-rerun-'));
+  git(root, 'init', '-q');
+  git(root, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  commit(root, files, 'base');
+  return root;
+}
+function commit(root: string, files: Record<string, string>, msg: string) {
+  writeFiles(root, files);
+  git(root, 'add', '-A');
+  git(root, 'commit', '-q', '-m', msg);
+}
+/** A TASKS.md line per item; an acceptance line under it when `accept` is given. */
+const item = (id: string, files: string, accept?: string, ticked = true) =>
+  `- [${ticked ? 'x' : ' '}] ${id} check (files: ${files})\n${accept === undefined ? '' : `  驗收: ${accept}\n`}`;
+
+test('rerunAcceptance: ticked tasks whose (files:) changed after the tag are listed, committed or not; manual, dropped and unticked are not', async () => {
+  const root = gitRepo({
+    [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs') + item('PROOF-2', 'scripts/y.mjs', 'node scripts/y.mjs')
+      + item('PROOF-3', 'scripts/z.mjs', 'node scripts/z.mjs') + item('PROOF-4', 'scripts/x.mjs', 'manual: look at x')
+      + item('PROOF-5', 'scripts/x.mjs', 'node scripts/x.mjs', false),
+    'scripts/x.mjs': 'v1', 'scripts/y.mjs': 'v1', 'scripts/z.mjs': 'v1',
+  });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'scripts/x.mjs': 'v2' }, 'change x');
+  writeFiles(root, { 'scripts/z.mjs': 'v2' }); // uncommitted: the working tree counts
+  const cfg = loadConfig(root);
+  assert.deepEqual(rerunAcceptance(root, cfg), [
+    { id: 'PROOF-1', accept: 'node scripts/x.mjs' },
+    { id: 'PROOF-3', accept: 'node scripts/z.mjs' },
+  ], 'PROOF-2 unchanged since the tag, PROOF-4 manual, PROOF-5 unticked');
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  const out = await runTests(root, 'en');
+  assert.match(out.join('\n'), /Acceptance to re-run[\s\S]*  PROOF-1  node scripts\/x\.mjs/, 'the section prints with the list');
+});
+
+test('rerunAcceptance: the test_command is in the full suite and is not listed; a plain command is', () => {
+  const root = gitRepo({
+    '.cto.json': '{"test_command": "npm test"}',
+    [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'npm test') + item('PROOF-2', 'scripts/x.mjs', 'node scripts/x.mjs'),
+    'scripts/x.mjs': 'v1',
+  });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'scripts/x.mjs': 'v2' }, 'change x');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-2', accept: 'node scripts/x.mjs' }]);
+});
+
+test('rerunAcceptance: a command whose path tokens are all test files, or folders of test files, is in the full suite', () => {
+  const root = gitRepo({
+    [TASKS_PATH]: item('PROOF-1', 'src/a.ts', 'node --test dist/a.test.js') + item('PROOF-2', 'src/a.ts', 'node --test test/unit/')
+      + item('PROOF-3', 'src/a.ts', 'node --test src/helper.ts') + item('PROOF-4', 'src/a.ts', 'npm run build && node --test dist/a.test.js'),
+    'src/a.ts': 'v1', 'test/unit/one.test.js': '',
+  });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'src/a.ts': 'v2' }, 'change a');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((x) => x.id), ['PROOF-3'], 'a helper is no test file, so it is listed');
+});
+
+test('rerunAcceptance: with no tag the merge-base with main is the release, so a change made on main before the branch point is not listed', () => {
+  const root = gitRepo({
+    [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs') + item('PROOF-2', 'scripts/y.mjs', 'node scripts/y.mjs'),
+    'scripts/x.mjs': 'v1', 'scripts/y.mjs': 'v1',
+  });
+  commit(root, { 'scripts/x.mjs': 'v2' }, 'main: x'); // the merge-base is this commit
+  git(root, 'checkout', '-q', '-b', 'feat');
+  commit(root, { 'scripts/y.mjs': 'v2' }, 'feat: y');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-2', accept: 'node scripts/y.mjs' }]);
+});
+
+test('runTests: the acceptance section is not printed when nothing needs a re-run', async () => {
+  const root = gitRepo({
+    [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs'),
+    'scripts/x.mjs': 'v1',
+  });
+  git(root, 'tag', 'v1.0.0');
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  const out = await runTests(root, 'en');
+  assert.ok(!out.join('\n').includes('Acceptance to re-run'), 'no changed (files:) since the tag: no section');
+  assert.ok(out.some((l) => l.includes('Test screen')), 'the rest of the output is unchanged');
 });

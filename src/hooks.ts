@@ -8,8 +8,9 @@ import { FLOW_DIR, docStatus, featureIndex, listFeatures, parseTasks, setStatus 
 import { styleText } from 'node:util';
 import { checkUpdate, currentVersion } from './update.js';
 import { agentNames, agents, hookCommand, promptOutput, type Agent, type GuardInput, type HookOutput, type MenuInput, type PostInput, type PreInput, type PromptInput, type ReplyInput, type StopInput } from './agents.js';
-import { ACCEPT, acceptValue, BOX, droppedUnreported, isCodeFile, isDropped, isManual, isManualAccept, lookText, taskName, reviewMessage, tickedItems, tickedKey, turnActions, turnCounts, turnState } from './turn.js';
+import { ACCEPT, acceptValue, BOX, droppedUnreported, isCodeFile, isDropped, isManual, isManualAccept, isNoRed, lookText, taskId, taskName, reviewMessage, tickedItems, tickedKey, turnActions, turnCounts, turnState } from './turn.js';
 import { shellRemoves, shellWrites } from './shellwrites.js';
+import { isCodeFile as isCountedCode } from './tests.js';
 import { afterEdit, guardVerdict, powershellHitsSignoffDoc, protectedText, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
 import { DECISIONS_KEPT, DECISION_STATE_CHARS, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
@@ -1571,6 +1572,37 @@ export function agentGuard(agent: Agent, input: GuardInput, { root, lang }: Env)
 
 // ---------- stop (end-of-turn "done?" check) ----------
 
+const CTO_TASK_FILE = /^docs\/cto_jev\/features\/([^/]+)\/TASKS\.md$/;
+
+/** The turn changed code: tracked files against the base (or HEAD), plus untracked ones. Reads git, so sub-agent edits count. */
+function turnChangedCode(root: string, base: string | undefined): boolean {
+  const git = (args: string[]) => {
+    try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+  };
+  const files = [...git(['diff', '--name-only', base ?? 'HEAD']).split(/\r?\n/), ...git(['ls-files', '--others', '--exclude-standard']).split(/\r?\n/)];
+  return files.some((f) => isCountedCode(f.trim()));
+}
+
+/**
+ * `cto red` lines for ticked cto tasks with an acceptance command, no red proof and no `(no-red:)`, when this turn changed
+ * code. At most five are named, then the rest in one line, as the manual-look lines do.
+ */
+function redLines(root: string, ticked: Ticked[], base: string | undefined, brain: Brain, cfg: CtoConfig, lang: Lang): string[] {
+  if (cfg.stage === 'prototype' || !cfg.red_first) return [];
+  const unproven = ticked.flatMap((x) => {
+    const feature = CTO_TASK_FILE.exec(x.file)?.[1];
+    const id = taskId(x);
+    if (!feature || !id || !x.accept || isManual(x) || isDropped(x) || isNoRed(x)) return [];
+    return brain.red?.[`${feature}:${id}`] ? [] : [id];
+  });
+  if (!unproven.length || !turnChangedCode(root, base)) return [];
+  let short = 'HEAD';
+  try { short = execFileSync('git', ['rev-parse', '--short', base ?? 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no commit yet */ }
+  const lines = unproven.slice(0, 5).map((id) => t(lang, 'red_missing', { id, base: short }));
+  if (unproven.length > 5) lines.push(`[cto] … ${unproven.slice(5).join(', ')}`);
+  return lines;
+}
+
 /**
  * When the agent ends a turn that edited code, ask Jev whether the work is presented as done without verification.
  * Blocks once (exit 2 makes the agent keep working); never blocks again while a stop hook is already active,
@@ -1620,6 +1652,8 @@ export async function agentStop(agent: Agent, input: StopInput, { root, lang, no
   // still judges everything else in the turn, since this stop's block is the only one it gets.
   const dropped = droppedUnreported(ticked, lastMessage);
   const droppedLines = dropped.slice(0, 5).map((m) => t(lang, 'done_dropped', { detail: m.text.slice(0, 80), id: taskName(m) }));
+  const cfg = loadConfig(root);
+  const reds = redLines(root, ticked, base, brain, cfg, lang);
   // A manual task never blocks and has nothing for Jev to judge: the user is told what to look at, with the text, not just the id.
   // shortcut: no reminder when this stop blocks for another reason (the tick is not reminded later); the release report lists them.
   const switched = new Map(ticked.filter((x) => isManual(x) && !isDropped(x)).flatMap((x) => { const c = oldCommand(x); return c ? [[x, c] as const] : []; }));
@@ -1631,13 +1665,13 @@ export async function agentStop(agent: Agent, input: StopInput, { root, lang, no
   const rest = ticked.filter((x) => !dropped.includes(x) && !looks.includes(x)).map((x) => (switched.has(x) ? { ...x, accept: switched.get(x)! } : x));
   const textOnly = [...dropped, ...looks].map(tickedKey);
   if (!rest.length && !actions.some((a) => a.kind === 'edit' && isCodeFile(a.file))) {
-    if (dropped.length) brain.blocked_attempts++;
+    const early = [...droppedLines, ...reds];
+    if (early.length) brain.blocked_attempts++;
     brain.judged_items = [...judged, ...textOnly].slice(-300);
     saveKeeping(root, brain);
-    return dropped.length ? agent.stopBlock(droppedLines) : remind();
+    return early.length ? agent.stopBlock(early) : remind();
   }
 
-  const cfg = loadConfig(root);
   const state = turnState(lastMessage, actions, rest);
   const r = await evaluate(
     { state, questions: { done_unverified: Q.done_unverified }, ...(input.sessionId && { session_id: input.sessionId }) },
@@ -1652,7 +1686,7 @@ export async function agentStop(agent: Agent, input: StopInput, { root, lang, no
     brain.judged_items = [...judged, ...ticked.map(tickedKey)].slice(-300);
   }
   const v = r.ok ? exceeded(r.answers, 'done_unverified', cfg) : undefined;
-  const lines = [...droppedLines, ...(v !== undefined ? verdict(lang, 'done_unverified', v, cfg, null) : [])];
+  const lines = [...droppedLines, ...reds, ...(v !== undefined ? verdict(lang, 'done_unverified', v, cfg, null) : [])];
   if (lines.length) {
     brain.blocked_attempts++;
     out = agent.stopBlock(lines);

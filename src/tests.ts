@@ -2,12 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { evaluate, type EvalCtx } from './api.js';
-import { loadBrain, loadConfig, saveKeeping } from './brain.js';
+import { loadBrain, loadConfig, saveKeeping, type CtoConfig } from './brain.js';
 import { estimateTokens } from './diff.js';
-import { FLOW_DIR } from './flow.js';
-import type { Lang } from './i18n.js';
+import { FLOW_DIR, loadTasks } from './flow.js';
+import { t as tr, type Lang } from './i18n.js';
 import { maskSensitiveState } from './masker.js';
 import type { JevQuestion } from './types.js';
+import { isDropped, isManualAccept } from './turn.js';
 
 // `cto tests`: Jev screens test files for the release's test audit. It only flags files; an agent reads the flagged
 // ones and the user decides what goes (cto's test_tampering blocks an agent deleting tests on its own).
@@ -191,11 +192,65 @@ function renderUnplanned(files: string[], lang: Lang): string[] {
     : `[cto] Unplanned test files (not in any SPEC's ## Tests): ${files.length}`, ...files.map((f) => `  ${f}`)];
 }
 
-/** `cto tests`: the rule-based unplanned list first (when test_plan is on), then the Jev screen, saved with cooldowns as `cto docs` does. */
+/** stdout split on NUL (`-z`), or undefined when git fails: an error and an empty answer must not look the same. */
+const gitZ = (root: string, args: string[]): string[] | undefined => {
+  try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return undefined; }
+};
+
+/** The last release: the newest tag, else the merge-base with the first protected branch (or main). Undefined when neither exists. */
+function releaseBase(root: string, cfg: CtoConfig): string | undefined {
+  const git = (args: string[]) => {
+    try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined; } catch { return undefined; }
+  };
+  return git(['describe', '--tags', '--abbrev=0']) ?? git(['merge-base', 'HEAD', cfg.protected_branches[0] ?? 'main']);
+}
+
+const normPath = (p: string) => p.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+/** A `(files:)` entry matches a changed file equal to it, or a file under it when the entry is a folder. */
+const touched = (files: string[], changed: string[]) => files.some((f) => {
+  const p = normPath(f);
+  return changed.some((c) => c === p || c.startsWith(`${p}/`));
+});
+
+/** A word that names a path: it contains `/` or ends in a file extension. `-x` flags are never paths. */
+const isPathToken = (w: string) => !w.startsWith('-') && (w.includes('/') || /\.[A-Za-z0-9]+$/.test(w));
+const folderIsTests = (dir: string, tracked: string[]) => {
+  const files = tracked.filter((f) => f.startsWith(`${dir}/`));
+  return files.length > 0 && files.every(isTestFile);
+};
+
+/** In the full suite: the test_command itself, or a command whose every path token is a test file or a folder of only test files. */
+function inFullSuite(cmd: string, testCommand: string, tracked: string[]): boolean {
+  if (cmd === testCommand) return true;
+  const paths = cmd.split(/\s+/).map((w) => w.replace(/^["']+|["']+$/g, '')).filter(isPathToken).map(normPath);
+  return paths.length > 0 && paths.every((p) => isTestFile(p) || folderIsTests(p, tracked));
+}
+
+/** Ticked tasks whose (files:) changed since the last release and whose acceptance command is not in the full suite. */
+export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; accept: string }[] {
+  const candidates = loadTasks(root).filter((t) => t.done && !!t.accept && !isManualAccept(t.accept) && !isDropped(t));
+  const base = candidates.length ? releaseBase(root, cfg) : undefined;
+  if (!base) return [];
+  const changed = [
+    ...gitZ(root, ['diff', '--name-only', '-z', `${base}..HEAD`]) ?? [],
+    ...gitZ(root, ['diff', '--name-only', '-z', 'HEAD']) ?? [],
+    ...gitZ(root, ['ls-files', '-z', '--others', '--exclude-standard']) ?? [],
+  ].map(normPath);
+  const tracked = gitZ(root, ['ls-files', '-z']) ?? [];
+  const testCommand = cfg.test_command.trim();
+  return candidates
+    .filter((t) => touched(t.files, changed) && !inFullSuite(t.accept!.trim(), testCommand, tracked))
+    .map((t) => ({ id: t.id, accept: t.accept! }));
+}
+
+/** `cto tests`: the rule-based unplanned list first (when test_plan is on), then the Jev screen, saved with cooldowns as `cto docs` does, then the acceptance to re-run (printed only when there is some). */
 export async function runTests(root: string, lang: Lang): Promise<string[]> {
-  const head = loadConfig(root).test_plan ? renderUnplanned(unplannedTests(root), lang) : [];
+  const cfg = loadConfig(root);
+  const head = cfg.test_plan ? renderUnplanned(unplannedTests(root), lang) : [];
   const brain = loadBrain(root);
   const r = await screenTests(root, { brain, lang, timeoutMs: 5000, notices: new Set() });
   saveKeeping(root, brain);
-  return [...head, ...renderTests(r, lang)];
+  const rerun = rerunAcceptance(root, cfg);
+  const rerunLines = rerun.length ? [tr(lang, 'tests_rerun', { list: rerun.map((x) => `  ${x.id}  ${x.accept}`).join('\n') })] : [];
+  return [...head, ...renderTests(r, lang), ...rerunLines];
 }

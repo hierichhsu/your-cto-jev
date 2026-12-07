@@ -200,8 +200,13 @@ const TASK_ID = /^[A-Z][A-Z0-9]*-\d+(?:\.\d+)*\b/;
 const DROPPED = /[(（]dropped[:：]\s*[^)）\s][^)）]*[)）]/i;
 /** A task closed without doing it: `(dropped: reason)` on its line, then ticked. A marker quoted in inline code is text. */
 export const isDropped = (t: Ticked) => DROPPED.test(t.text.replace(/`[^`]*`/g, ''));
+const NO_RED = /[(（]no-red[:：]\s*[^)）\s][^)）]*[)）]/i;
+/** A task that needs no `cto red` proof: `(no-red: reason)` on its line, the reason goes in REVIEW.md. Same rule as isDropped. */
+export const isNoRed = (t: Ticked) => NO_RED.test(t.text.replace(/`[^`]*`/g, ''));
+/** The task's id (`P-1`, `P-1.2`), or undefined when the line starts with no id. */
+export const taskId = (t: Ticked) => TASK_ID.exec(t.text)?.[0];
 /** The task's id, or its first words when it has none: how messages name it. */
-export const taskName = (t: Ticked) => TASK_ID.exec(t.text)?.[0] ?? squash(t.text.replace(DROPPED, '')).slice(0, 30);
+export const taskName = (t: Ticked) => taskId(t) ?? squash(t.text.replace(DROPPED, '')).slice(0, 30);
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ANY_ID = '[A-Z][A-Z0-9]*-\\d+(?:\\.\\d+)*';

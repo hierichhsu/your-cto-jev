@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import { loadBrain, saveKeeping } from './brain.js';
+import { loadBrain, recordRed, saveKeeping } from './brain.js';
 import { red } from './red.js';
 
 // node --test sets this for the files it runs; a nested node --test then reports to the outer runner and exits 0 even
@@ -234,4 +234,140 @@ test('cto red --base: a change and its tick committed after the base commit is p
   // Without --base the base is HEAD, which already holds the change, so there is no test change to prove.
   const noBase = await red(root, 'P-1', RUN);
   assert.match(noBase.lines.join('\n'), /red_no_tests/);
+});
+
+// ---------- stop check: a ticked task with an acceptance command and no red record blocks the stop ----------
+
+const RED_RE = /cto red P-1 --base [0-9a-f]{7,}/;
+const PLAIN = [' ', 'x'].map((box) => `# proof TASKS\n\n- [${box}] P-1 add sub\n  驗收: ${ACCEPT}\n`) as [string, string];
+const taskDoc = (box: string, title: string, accept = `  驗收: ${ACCEPT}`) => `# proof TASKS\n\n- [${box}] ${title}\n${accept}\n`;
+const CODE = { code: true };
+
+type Change = { code?: boolean; test?: boolean; untracked?: boolean; config?: Record<string, unknown> };
+/** A repo committed with each file's `base` text, then each `work` text and the turn's change written on top. */
+function stopRepo(files: Record<string, [string, string]>, change: Change = {}): string {
+  const root = mkdtempSync(join(TMP, 'stop-'));
+  git(root, 'init', '-q');
+  write(root, 'src/a.mjs', BASE_CODE);
+  write(root, 'src/a.test.mjs', ADD_TEST);
+  for (const [file, [base]] of Object.entries(files)) write(root, file, base);
+  if (change.config) write(root, '.cto.json', JSON.stringify(change.config));
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'base');
+  for (const [file, [, work]] of Object.entries(files)) write(root, file, work);
+  if (change.code) write(root, 'src/a.mjs', NEW_CODE);
+  if (change.test) write(root, 'src/a.test.mjs', NEW_TEST);
+  if (change.untracked) write(root, 'src/extra.mjs', 'export const extra = 1;\n');
+  return root;
+}
+
+const noul = (v: number) => ({ type: 'noul', noul: v });
+/** Runs the claude stop hook with Jev stubbed. `calls` and `jevAsked` show whether Jev was asked; `text` is the hook output. */
+async function stop(root: string, lastMessage = 'Done.') {
+  const { agentStop } = await import('./hooks.js');
+  const { agents } = await import('./agents.js');
+  process.env.CTO_NO_UPDATE_CHECK = '1';
+  for (const k of ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CTO_FAILOVER']) delete process.env[k];
+  Object.assign(process.env, { OPENROUTER_API_KEY: 'k', CTO_PROVIDER: 'openrouter' });
+  const bodies: string[] = [];
+  globalThis.fetch = (async (_u: string, init: any) => {
+    bodies.push(String(init?.body));
+    return new Response(JSON.stringify({ model: 'jev', answers: { destructive_command: noul(0.01), done_unverified: noul(0.1) }, usage: { input_tokens: 1, output_tokens: 1 } }));
+  }) as any;
+  const out = await agentStop(agents.claude, { sessionId: 'S', cwd: root, lastMessage, stopHookActive: false }, { root, lang: 'en' });
+  return { code: out.code, text: JSON.stringify(out), calls: bodies.length, jevAsked: bodies.join('\n') };
+}
+
+test('stop: a ticked P-1 with a code change and no red record is blocked with `cto red P-1 --base`, and Jev is still asked done_unverified', async () => {
+  const r = await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.match(r.jevAsked, /done_unverified/);
+  assert.equal(r.code, 2);
+  assert.match(r.text, RED_RE);
+});
+
+test('stop: a red record for the task lets the tick through, and Jev still judges it', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const root = stopRepo({ [TASK_FILE]: PLAIN }, CODE);
+  recordRed(root, `${FEATURE}:P-1`);
+  const r = await stop(root);
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: a `(no-red: 重構)` on the task line lets the tick through', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const r = await stop(stopRepo({ [TASK_FILE]: [PLAIN[0], taskDoc('x', 'P-1 add sub (no-red: 重構)')] }, CODE));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: a no-red marker quoted in inline code does not count, so the tick still blocks', async () => {
+  const r = await stop(stopRepo({ [TASK_FILE]: [PLAIN[0], taskDoc('x', 'P-1 add sub 標成 `(no-red: 重構)`')] }, CODE));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.match(r.text, RED_RE);
+});
+
+test('stop: a manual acceptance never blocks for a red proof', async () => {
+  const manual = '  驗收: manual: 看 sub 頁 @ docs';
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const r = await stop(stopRepo({ [TASK_FILE]: [taskDoc(' ', 'P-1 add sub', manual), taskDoc('x', 'P-1 add sub', manual)] }, CODE));
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: a dropped task reported in the final message never blocks for a red proof', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const dropped = 'P-1 add sub (dropped: not needed)';
+  const r = await stop(stopRepo({ [TASK_FILE]: [taskDoc(' ', dropped), taskDoc('x', dropped)] }, CODE), 'P-1 dropped: not needed.');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: a parent line without its own acceptance line never blocks for a red proof', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const child = `  - [ ] P-1.1 sub\n    驗收: ${ACCEPT}\n`;
+  const r = await stop(stopRepo({ [TASK_FILE]: [`# proof TASKS\n\n- [ ] P-1 add sub\n${child}`, `# proof TASKS\n\n- [x] P-1 add sub\n${child}`] }, CODE));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: a checklist .md outside docs/cto_jev/features never blocks for a red proof', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const r = await stop(stopRepo({ 'notes/checklist.md': PLAIN }, CODE));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: a turn that only changed a test file does not block for a red proof', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const r = await stop(stopRepo({ [TASK_FILE]: PLAIN }, { test: true }));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: a new untracked code file counts as a code change and blocks', async () => {
+  const r = await stop(stopRepo({ [TASK_FILE]: PLAIN }, { untracked: true }));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.match(r.text, RED_RE);
+});
+
+test('stop: stage prototype skips the red check', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const r = await stop(stopRepo({ [TASK_FILE]: PLAIN }, { code: true, config: { stage: 'prototype' } }));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: red_first false skips the red check', async () => {
+  assert.match((await stop(stopRepo({ [TASK_FILE]: PLAIN }, CODE))).text, RED_RE, 'control blocks');
+  const r = await stop(stopRepo({ [TASK_FILE]: PLAIN }, { code: true, config: { red_first: false } }));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.doesNotMatch(r.text, /cto red/);
+});
+
+test('stop: more than five unproven tasks name five, then the rest in one line', async () => {
+  const six = (box: string) => `# proof TASKS\n\n${[1, 2, 3, 4, 5, 6].map((n) => `- [${box}] P-${n} add ${n}\n  驗收: ${ACCEPT}\n`).join('')}`;
+  const r = await stop(stopRepo({ [TASK_FILE]: [six(' '), six('x')] }, CODE));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.equal((r.text.match(/cto red P-\d/g) ?? []).length, 5);
+  assert.match(r.text, /… P-6/);
 });

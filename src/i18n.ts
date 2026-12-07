@@ -361,6 +361,8 @@ const messages: Record<Lang, Record<string, Msg>> = {
     red_copy_failed: (v) => `[cto] red_copy_failed ${v.id}：建不出舊 code 的複本（${v.detail}）。確認 base commit 存在、磁碟有空間，再跑一次。`,
     red_timeout: (v) => `[cto] red_timeout ${v.id}：超過 ${v.minutes} 分鐘還沒跑完，已砍掉驗收指令並刪掉複本。把驗收指令縮小到相關的測試檔再試。`,
     red_kept: (v) => `[cto] 複本保留在 ${v.path}（不需要時整個資料夾刪掉）`,
+    red_missing: (v) => `[cto] ${v.id} 打勾了，但沒有紅燈證明。先跑 \`cto red ${v.id} --base ${v.base}\`（舊 code 上要失敗、新 code 上要通過）；行為不變的任務在任務行標 \`(no-red: 理由)\`，理由寫進 REVIEW.md。`,
+    tests_rerun: (v) => `要重跑的驗收（上次 release 之後 (files:) 改過、驗收不在全套測試裡）：\n${v.list}`,
   },
   en: {
     reason_402: () => 'out of credits',
@@ -669,6 +671,8 @@ const messages: Record<Lang, Record<string, Msg>> = {
     red_copy_failed: (v) => `[cto] red_copy_failed ${v.id}: could not build the old-code copy (${v.detail}). Check the base commit exists and the disk has room, then run it again.`,
     red_timeout: (v) => `[cto] red_timeout ${v.id}: not finished after ${v.minutes} minutes; the acceptance command was killed and the copy deleted. Narrow the acceptance command to the related test file and try again.`,
     red_kept: (v) => `[cto] Copy kept at ${v.path} (delete the folder when you no longer need it)`,
+    red_missing: (v) => `[cto] ${v.id} was ticked without a red proof. Run \`cto red ${v.id} --base ${v.base}\` (the old code must fail, the new code must pass), or mark the task \`(no-red: <reason>)\` and write the reason in REVIEW.md.`,
+    tests_rerun: (v) => `Acceptance to re-run (its (files:) changed since the last release, and it is not part of the full suite):\n${v.list}`,
   },
 };
 
