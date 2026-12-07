@@ -15,6 +15,9 @@ export interface RedResult { code: number; lines: string[]; copy?: string }
 const BUDGET_MS = 9 * 60_000;
 const OLD_COPY_MS = 60 * 60_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
+// The last lines of an acceptance run, shown when it does not prove the change: enough for a failing assertion.
+const TAIL_LINES = 20;
+const TAIL_BYTES = 16 * 1024;
 
 const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
   execFileSync('git', ['--no-optional-locks', ...args], { cwd, env, encoding: 'utf8', maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -67,11 +70,13 @@ function untrackedModules(root: string, tracked: string[]): string[] {
 }
 
 /** The copy is built from the index of a temp file, so the project's own index is never written. */
-function checkout(root: string, index: string, work: string, sha: string): void {
+function checkout(root: string, index: string, work: string, sha: string, hooks: string): void {
   const env = { ...process.env, GIT_INDEX_FILE: index };
-  git(root, ['read-tree', sha], env);
+  // An empty hooks folder: no hook the user configured runs during the copy.
+  const noHooks = ['-c', `core.hooksPath=${hooks}`];
+  git(root, [...noHooks, 'read-tree', sha], env);
   // LFS filters off: the pointer file is written, and git-lfs never fetches into .git/lfs (nothing under .git is written).
-  git(root, ['-c', 'filter.lfs.required=false', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', `--work-tree=${work}`, 'checkout-index', '-a'], { ...env, GIT_LFS_SKIP_SMUDGE: '1' });
+  git(root, [...noHooks, '-c', 'filter.lfs.required=false', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', `--work-tree=${work}`, 'checkout-index', '-a'], { ...env, GIT_LFS_SKIP_SMUDGE: '1' });
 }
 
 function linkModules(root: string, copy: string, modules: string[]): void {
@@ -119,10 +124,14 @@ function removeTree(dir: string): void {
     }
   };
   try { walk(dir); } catch { return; } // unreadable: a recursive delete could follow a link, so leave it
+  let stuck = false;
   for (const l of links) {
-    try { unlinkSync(l); } catch { try { rmdirSync(l); } catch { /* left for the next run */ } }
+    try { unlinkSync(l); } catch { try { rmdirSync(l); } catch { stuck = true; } }
   }
-  try { rmSync(dir, { recursive: true, force: true }); } catch { /* left for the next run */ }
+  // A link that could not be unlinked stays in place: a recursive delete would walk into its target.
+  if (stuck) return;
+  // Windows keeps a just-closed file locked for a moment (EBUSY): retry before giving up.
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* left for the next run */ }
 }
 
 /** Copies from earlier runs that died mid-way; a live run is far younger than an hour. */
@@ -143,10 +152,14 @@ function gitBash(): string | undefined {
   const pf = process.env.ProgramFiles;
   const pf86 = process.env['ProgramFiles(x86)'];
   const local = process.env.LOCALAPPDATA;
+  // git --exec-path is <Git>/mingw64/libexec/git-core, three levels below the install folder.
+  let execPath: string | undefined;
+  try { execPath = execFileSync('git', ['--exec-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no git on PATH */ }
   const candidates = [
     pf && join(pf, 'Git', 'bin', 'bash.exe'),
     pf86 && join(pf86, 'Git', 'bin', 'bash.exe'),
     local && join(local, 'Programs', 'Git', 'bin', 'bash.exe'),
+    execPath && join(execPath, '..', '..', '..', 'bin', 'bash.exe'),
   ];
   return candidates.find((c): c is string => !!c && existsSync(c));
 }
@@ -165,41 +178,54 @@ function killTree(pid: number | undefined): void {
   else { try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ } }
 }
 
-/** Exit code of the command, or 'timeout' once the deadline passes (the whole process tree is killed then). */
-function runAccept(cmd: string, cwd: string, deadline: number): Promise<number | 'timeout'> {
+/**
+ * Exit code of the command, or 'timeout' once the deadline passes (the whole process tree is killed then), and the last
+ * lines it printed. Output is kept only as a tail, so a chatty suite cannot grow memory.
+ */
+function runAccept(cmd: string, cwd: string, deadline: number): Promise<{ exit: number | 'timeout'; tail: string[] }> {
   const sh = shellFor(cmd);
   return new Promise((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
-    const finish = (v: number | 'timeout') => {
+    let out: Buffer = Buffer.alloc(0);
+    const finish = (exit: number | 'timeout') => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      resolve(v);
+      const tail = out.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-TAIL_LINES);
+      resolve({ exit, tail });
+    };
+    const keep = (chunk: Buffer) => {
+      out = Buffer.concat([out, chunk]);
+      if (out.length > TAIL_BYTES * 2) out = out.subarray(-TAIL_BYTES);
     };
     // A child test runner that inherits NODE_TEST_CONTEXT reports to the parent runner and exits 0 on failure.
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(sh.file, sh.args, {
-      cwd, env, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: sh.verbatim,
+      cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: sh.verbatim,
       detached: process.platform !== 'win32', // its own process group, so kill(-pid) reaches the whole tree
     });
+    child.stdout?.on('data', keep);
+    child.stderr?.on('data', keep);
     timer = setTimeout(() => { killTree(child.pid); finish('timeout'); }, Math.max(0, deadline - Date.now()));
     child.on('error', () => finish(1));
     child.on('exit', (code) => finish(code ?? 1));
   });
 }
 
-async function proveIn(root: string, dir: string, task: Task, sha: string, changed: string[], related: string[], budget: number, lang: Lang): Promise<RedResult> {
+async function proveIn(root: string, dir: string, task: Task, sha: string, changed: string[], related: string[], deadline: number, budget: number, lang: Lang): Promise<RedResult> {
   const accept = task.accept ?? '';
   const control = join(dir, 'control');
   const copy = join(dir, 'red');
   const index = join(dir, 'index');
+  const hooks = join(dir, 'hooks');
   const modules = untrackedModules(root, git(root, ['ls-files', '-z']).split('\0'));
   mkdirSync(control);
   mkdirSync(copy);
-  checkout(root, index, control, sha);
-  checkout(root, index, copy, sha);
+  mkdirSync(hooks);
+  checkout(root, index, control, sha, hooks);
+  checkout(root, index, copy, sha, hooks);
   linkModules(root, control, modules);
   linkModules(root, copy, modules);
   overlay(root, control, changed);
@@ -211,15 +237,14 @@ async function proveIn(root: string, dir: string, task: Task, sha: string, chang
   overlay(root, copy, related);
 
   const id = task.id;
-  const deadline = Date.now() + budget;
   const timedOut = (): RedResult => ({ code: 1, lines: [t(lang, 'red_timeout', { id, minutes: Math.round(budget / 60_000) })] });
   // Control first: if the new code fails, a red run proves nothing.
-  const controlExit = await runAccept(accept, control, deadline);
-  if (controlExit === 'timeout') return timedOut();
-  if (controlExit !== 0) return { code: 1, lines: [t(lang, 'red_control_failed', { id, accept })] };
-  const redExit = await runAccept(accept, copy, deadline);
-  if (redExit === 'timeout') return timedOut();
-  if (redExit === 0) return { code: 1, lines: [t(lang, 'red_not_red', { id, accept, files: related.join(', ') })] };
+  const controlRun = await runAccept(accept, control, deadline);
+  if (controlRun.exit === 'timeout') return timedOut();
+  if (controlRun.exit !== 0) return { code: 1, lines: [t(lang, 'red_control_failed', { id, accept }), ...controlRun.tail] };
+  const redRun = await runAccept(accept, copy, deadline);
+  if (redRun.exit === 'timeout') return timedOut();
+  if (redRun.exit === 0) return { code: 1, lines: [t(lang, 'red_not_red', { id, accept, files: related.join(', ') }), ...redRun.tail] };
   recordRed(root, `${task.feature}:${id}`);
   return { code: 0, lines: [t(lang, 'red_proven', { id })] };
 }
@@ -228,33 +253,36 @@ async function proveIn(root: string, dir: string, task: Task, sha: string, chang
 export async function red(root: string, id: string | undefined, opts: RedOptions): Promise<RedResult> {
   const { lang } = opts;
   const budget = opts.budgetMs ?? BUDGET_MS;
+  // Set before the git steps, so building the copies counts toward the budget too.
+  const deadline = Date.now() + budget;
   const base = opts.base ?? 'HEAD';
   const say = (key: string, vars: Record<string, string | number> = {}) => t(lang, key, { id: id ?? '', ...vars });
   if (!id) return { code: 1, lines: [t(lang, 'red_usage')] };
   cleanOld();
 
-  const task = loadTasks(root).find((x) => x.id === id);
+  // The same id in two features would prove whichever feature comes first.
+  const found = loadTasks(root).filter((x) => x.id === id);
+  if (found.length > 1) return { code: 1, lines: [say('red_ambiguous')] };
+  const task = found[0];
   if (!task) return { code: 1, lines: [say('red_no_task')] };
   if (!task.accept || isManualAccept(task.accept)) return { code: 1, lines: [say('red_no_accept')] };
 
   let sha: string;
   try { sha = git(root, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]).trim(); } catch {
-    return { code: 1, lines: [say('red_copy_failed', { detail: `--base ${base} is not a commit` })] };
+    return { code: 1, lines: [say('red_copy_failed', { detail: t(lang, 'red_base_bad', { base }) })] };
   }
 
   const changed = changedFiles(root, sha);
   const tests = changed.filter((f) => TEST_FILE.test(f));
   const planned = readPlans(root).find((p) => p.feature === task.feature)?.paths ?? [];
-  const related = relatedTests(task, tests, planned);
-  if (!related.length) {
-    const excluded = tests.length ? tests.join(', ') : 'none';
-    return { code: 1, lines: [say('red_no_tests', { excluded })] };
-  }
+  // A test deleted in the working tree has nothing to run: the copies would lose it and the run would fail for the wrong reason.
+  const related = relatedTests(task, tests, planned).filter((f) => existsSync(join(root, f)));
+  if (!related.length) return { code: 1, lines: [say('red_no_tests', { excluded: tests.join(', ') })] };
 
   const dir = mkdtempSync(join(tmpdir(), 'cto-red-'));
   let out: RedResult;
   try {
-    out = await proveIn(root, dir, task, sha, changed, related, budget, lang).catch((e: unknown) => ({
+    out = await proveIn(root, dir, task, sha, changed, related, deadline, budget, lang).catch((e: unknown) => ({
       code: 1,
       lines: [say('red_copy_failed', { detail: (e as Error)?.message ?? String(e) })],
     }));

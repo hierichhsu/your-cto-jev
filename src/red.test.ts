@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { loadBrain, recordRed, saveKeeping } from './brain.js';
 import { red } from './red.js';
 
@@ -88,7 +89,9 @@ test('cto red: a new test that fails on the old code and passes on the new is re
   prove(root);
   const r = await red(root, 'P-1', RUN);
   assert.equal(r.code, 0, r.lines.join('\n'));
-  assert.match(r.lines.join('\n'), /red_proven/);
+  // The user-facing line names the task and says what was proven, without the message key.
+  assert.match(r.lines.join('\n'), /^\[cto\] P-1: the new test fails/);
+  assert.doesNotMatch(r.lines.join('\n'), /red_proven/);
   assert.ok(loadBrain(root).red?.['proof:P-1'], 'the brain holds a red record under proof:P-1');
 });
 
@@ -101,6 +104,7 @@ test('cto red: a test that also passes on the old code is red_not_red, names the
   assert.match(text, /red_not_red/);
   assert.ok(text.includes(ACCEPT), 'names the acceptance command');
   assert.ok(text.includes('src/a.test.mjs'), 'names the test file run');
+  assert.match(text, /✔ add again/, 'shows the output of the red run, which passed the new test');
   assert.equal(loadBrain(root).red, undefined, 'nothing recorded');
 });
 
@@ -111,6 +115,8 @@ test('cto red: a new test that also fails on the new code is red_control_failed'
   const r = await red(root, 'P-1', RUN);
   assert.equal(r.code, 1);
   assert.match(r.lines.join('\n'), /red_control_failed/);
+  assert.match(r.lines.join('\n'), /"red_first": false/, 'says how to turn the check off when the tests cannot run in a copy');
+  assert.match(r.lines.join('\n'), /✖ wrong/, 'shows the output of the failing control run');
   assert.equal(loadBrain(root).red, undefined);
 });
 
@@ -120,6 +126,36 @@ test('cto red: with no related test change it is red_no_tests', async () => {
   const r = await red(root, 'P-1', RUN);
   assert.equal(r.code, 1);
   assert.match(r.lines.join('\n'), /red_no_tests/);
+  assert.doesNotMatch(r.lines.join('\n'), /none/, 'no "none" placeholder when no test file changed');
+  assert.match(r.lines.join('\n'), /No test file changed at all/);
+});
+
+test('cto red: a related test deleted in the working tree is not run, so it is red_no_tests', async () => {
+  const root = repo();
+  write(root, 'src/a.mjs', NEW_CODE);
+  unlinkSync(join(root, 'src/a.test.mjs'));
+  const r = await red(root, 'P-1', RUN);
+  assert.equal(r.code, 1, r.lines.join('\n'));
+  assert.match(r.lines.join('\n'), /red_no_tests/);
+});
+
+test('cto red: the same task id in two features is refused as ambiguous and proves neither', async () => {
+  const root = repo({ 'docs/cto_jev/features/other/TASKS.md': tasksMd('src/a.mjs, src/a.test.mjs', ACCEPT) });
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  assert.equal(r.code, 1, r.lines.join('\n'));
+  assert.match(r.lines.join('\n'), /more than one feature/);
+  assert.equal(loadBrain(root).red, undefined, 'nothing recorded');
+});
+
+test('cto red: --base that is not a commit gives the detail in the chosen language', async () => {
+  const root = repo();
+  prove(root);
+  const en = await red(root, 'P-1', { ...RUN, base: 'nosuchcommit' });
+  assert.match(en.lines.join('\n'), /--base nosuchcommit is not a commit/);
+  const zh = await red(root, 'P-1', { lang: 'zh-TW', base: 'nosuchcommit' });
+  assert.match(zh.lines.join('\n'), /--base nosuchcommit 不是 commit/);
+  assert.doesNotMatch(zh.lines.join('\n'), /is not a commit/);
 });
 
 test('cto red: an unrelated changed test file is red_no_tests and the message names it', async () => {
@@ -153,9 +189,11 @@ test('cto red leaves the git status, the .git/index, the tmp folder and the node
   const statusBefore = git(root, 'status', '--porcelain');
   const indexBefore = readFileSync(join(root, '.git', 'index'));
   const r = await red(root, 'P-1', RUN);
+  // Read before any git status: status itself may rewrite .git/index, which would hide a change red made.
+  const indexAfter = readFileSync(join(root, '.git', 'index'));
   assert.equal(r.code, 0, r.lines.join('\n'));
+  assert.ok(indexBefore.equals(indexAfter), '.git/index bytes unchanged');
   assert.equal(git(root, 'status', '--porcelain'), statusBefore);
-  assert.ok(indexBefore.equals(readFileSync(join(root, '.git', 'index'))), '.git/index bytes unchanged');
   assert.deepEqual(leftover(), [], 'no cto-red-* left in tmpdir');
   assert.equal(readFileSync(join(root, 'node_modules', 'marker.txt'), 'utf8'), 'keep me', 'the node_modules target survives');
 });
@@ -192,7 +230,9 @@ test('cto red: the red run and the control run see only the related test file an
 test('cto red: a command still running past the total budget is red_timeout, its process tree is killed and the copy deleted', async () => {
   const pidFile = join(TMP, 'pid.txt');
   process.env.PIDFILE = pidFile;
-  const root = repo({}, `node -e "require('fs').writeFileSync(process.env.PIDFILE, String(process.pid)); setInterval(() => {}, 1000)"`);
+  // The `; true` keeps the shell alive as the parent of node: a shell that execs its only command would make the pid
+  // the shell's own, and killing just the direct child would then pass without touching node.
+  const root = repo({}, `node -e "require('fs').writeFileSync(process.env.PIDFILE, String(process.pid)); setInterval(() => {}, 1000)" ; true`);
   prove(root);
   try {
     const r = await red(root, 'P-1', { ...RUN, budgetMs: 4000 });
@@ -207,6 +247,69 @@ test('cto red: a command still running past the total budget is red_timeout, its
   } finally {
     delete process.env.PIDFILE;
   }
+});
+
+test('cto red: the time the copies take counts toward the budget, so a slow checkout is red_timeout', async () => {
+  // A smudge filter that sleeps 2 s per checkout: the control and red copies take ~4 s, past the 3 s budget.
+  const root = repo({ '.gitattributes': 'src/a.mjs filter=slow' });
+  git(root, 'config', 'filter.slow.smudge', 'node -e "setTimeout(() => process.stdin.pipe(process.stdout), 2000)"');
+  prove(root);
+  const r = await red(root, 'P-1', { ...RUN, budgetMs: 3000 });
+  assert.equal(r.code, 1, r.lines.join('\n'));
+  assert.match(r.lines.join('\n'), /red_timeout/);
+});
+
+test('cto red --keep: a timeout does not say the copy was deleted, because it is kept', async () => {
+  const root = repo({}, 'node -e "setInterval(() => {}, 1000)"');
+  prove(root);
+  const r = await red(root, 'P-1', { ...RUN, budgetMs: 1500, keep: true });
+  try {
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join('\n'), /red_timeout/);
+    assert.doesNotMatch(r.lines.join('\n'), /deleted/);
+    assert.ok(r.copy && existsSync(r.copy), 'the kept folder exists');
+  } finally {
+    dropTree(r.copy ?? '');
+  }
+});
+
+test('cto red: the acceptance command runs in Git Bash found through git --exec-path when the Program Files variables are missing', async () => {
+  // `test -d /` is a sh command: cmd.exe would not know it, so a pass means the shell was Git Bash.
+  const keys = ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'] as const;
+  const saved = keys.map((k) => process.env[k]);
+  for (const k of keys) delete process.env[k];
+  const root = repo({}, 'test -d / && node --test src/a.test.mjs');
+  prove(root);
+  try {
+    const r = await red(root, 'P-1', RUN);
+    assert.equal(r.code, 0, r.lines.join('\n'));
+  } finally {
+    keys.forEach((k, i) => { if (saved[i] !== undefined) process.env[k] = saved[i]; });
+  }
+});
+
+// The CLI runs from the built dist folder, beside this test file.
+const CLI = join(dirname(fileURLToPath(import.meta.url)), 'index.js');
+const cli = (root: string, ...args: string[]) =>
+  spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, CTO_NO_UPDATE_CHECK: '1' } });
+
+test('cto red --base with no value prints usage and fails, instead of silently using HEAD', () => {
+  const root = repo();
+  prove(root);
+  const r = cli(root, 'red', 'P-1', '--base');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /Usage|用法/);
+});
+
+test('cto red --base=<sha> is read like --base <sha>', () => {
+  const root = repo();
+  const turnBase = git(root, 'rev-parse', 'HEAD').trim();
+  prove(root);
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'turn');
+  const r = cli(root, 'red', 'P-1', `--base=${turnBase}`);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /P-1/);
 });
 
 test('cto red: a brain save from a hook that read the brain during the run keeps the red record', async () => {
@@ -370,4 +473,19 @@ test('stop: more than five unproven tasks name five, then the rest in one line',
   assert.ok(r.calls > 0, 'Jev was asked');
   assert.equal((r.text.match(/cto red P-\d/g) ?? []).length, 5);
   assert.match(r.text, /… P-6/);
+});
+
+test('stop: a command rewritten to manual this turn still needs a red proof', async () => {
+  const manual = '  驗收: manual: 看 sub 頁 @ docs';
+  const r = await stop(stopRepo({ [TASK_FILE]: [taskDoc(' ', 'P-1 add sub'), taskDoc('x', 'P-1 add sub', manual)] }, CODE));
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.match(r.text, RED_RE);
+});
+
+test('stop: a new untracked code file with a non-ASCII name counts as a code change and blocks', async () => {
+  const root = stopRepo({ [TASK_FILE]: PLAIN });
+  write(root, 'src/功能.mjs', 'export const 功能 = 1;\n');
+  const r = await stop(root);
+  assert.ok(r.calls > 0, 'Jev was asked');
+  assert.match(r.text, RED_RE);
 });

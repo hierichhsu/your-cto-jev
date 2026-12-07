@@ -1579,8 +1579,9 @@ function turnChangedCode(root: string, base: string | undefined): boolean {
   const git = (args: string[]) => {
     try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
   };
-  const files = [...git(['diff', '--name-only', base ?? 'HEAD']).split(/\r?\n/), ...git(['ls-files', '--others', '--exclude-standard']).split(/\r?\n/)];
-  return files.some((f) => isCountedCode(f.trim()));
+  // -z: without it git quotes a non-ASCII path, and the quoted name is not a code file.
+  const files = [...git(['diff', '--name-only', '-z', base ?? 'HEAD']).split('\0'), ...git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0')];
+  return files.some((f) => isCountedCode(f));
 }
 
 /**
@@ -1653,7 +1654,6 @@ export async function agentStop(agent: Agent, input: StopInput, { root, lang, no
   const dropped = droppedUnreported(ticked, lastMessage);
   const droppedLines = dropped.slice(0, 5).map((m) => t(lang, 'done_dropped', { detail: m.text.slice(0, 80), id: taskName(m) }));
   const cfg = loadConfig(root);
-  const reds = redLines(root, ticked, base, brain, cfg, lang);
   // A manual task never blocks and has nothing for Jev to judge: the user is told what to look at, with the text, not just the id.
   // shortcut: no reminder when this stop blocks for another reason (the tick is not reminded later); the release report lists them.
   const switched = new Map(ticked.filter((x) => isManual(x) && !isDropped(x)).flatMap((x) => { const c = oldCommand(x); return c ? [[x, c] as const] : []; }));
@@ -1664,8 +1664,11 @@ export async function agentStop(agent: Agent, input: StopInput, { root, lang, no
   const remind = () => (lookLines.length ? agent.notice(lookLines) : out);
   const rest = ticked.filter((x) => !dropped.includes(x) && !looks.includes(x)).map((x) => (switched.has(x) ? { ...x, accept: switched.get(x)! } : x));
   const textOnly = [...dropped, ...looks].map(tickedKey);
+  // From rest, not ticked: a command rewritten to manual this turn carries its old command there, so the red check still applies.
+  const reds = redLines(root, rest, base, brain, cfg, lang);
   if (!rest.length && !actions.some((a) => a.kind === 'edit' && isCodeFile(a.file))) {
-    const early = [...droppedLines, ...reds];
+    // No reds here: with nothing in rest, redLines has nothing to check.
+    const early = droppedLines;
     if (early.length) brain.blocked_attempts++;
     brain.judged_items = [...judged, ...textOnly].slice(-300);
     saveKeeping(root, brain);

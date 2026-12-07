@@ -195,7 +195,8 @@ test('rerunAcceptance: ticked tasks whose (files:) changed after the tag are lis
   const root = gitRepo({
     [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs') + item('PROOF-2', 'scripts/y.mjs', 'node scripts/y.mjs')
       + item('PROOF-3', 'scripts/z.mjs', 'node scripts/z.mjs') + item('PROOF-4', 'scripts/x.mjs', 'manual: look at x')
-      + item('PROOF-5', 'scripts/x.mjs', 'node scripts/x.mjs', false),
+      + item('PROOF-5', 'scripts/x.mjs', 'node scripts/x.mjs', false)
+      + `- [x] PROOF-6 check (dropped: not needed) (files: scripts/x.mjs)\n  驗收: node scripts/x.mjs\n`,
     'scripts/x.mjs': 'v1', 'scripts/y.mjs': 'v1', 'scripts/z.mjs': 'v1',
   });
   git(root, 'tag', 'v1.0.0');
@@ -205,7 +206,7 @@ test('rerunAcceptance: ticked tasks whose (files:) changed after the tag are lis
   assert.deepEqual(rerunAcceptance(root, cfg), [
     { id: 'PROOF-1', accept: 'node scripts/x.mjs' },
     { id: 'PROOF-3', accept: 'node scripts/z.mjs' },
-  ], 'PROOF-2 unchanged since the tag, PROOF-4 manual, PROOF-5 unticked');
+  ], 'PROOF-2 unchanged since the tag, PROOF-4 manual, PROOF-5 unticked, PROOF-6 dropped');
   globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
   const out = await runTests(root, 'en');
   assert.match(out.join('\n'), /Acceptance to re-run[\s\S]*  PROOF-1  node scripts\/x\.mjs/, 'the section prints with the list');
@@ -231,6 +232,50 @@ test('rerunAcceptance: a command whose path tokens are all test files, or folder
   git(root, 'tag', 'v1.0.0');
   commit(root, { 'src/a.ts': 'v2' }, 'change a');
   assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((x) => x.id), ['PROOF-3'], 'a helper is no test file, so it is listed');
+});
+
+test('rerunAcceptance: with no test_command set, the one detected from package.json is the full suite', () => {
+  const root = gitRepo({
+    'package.json': '{"scripts": {"test": "node --test"}}',
+    [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'npm test') + item('PROOF-2', 'scripts/x.mjs', 'node scripts/x.mjs'),
+    'scripts/x.mjs': 'v1',
+  });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'scripts/x.mjs': 'v2' }, 'change x');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-2', accept: 'node scripts/x.mjs' }]);
+});
+
+test('rerunAcceptance: a renamed (files:) path counts as changed, so its task is listed', () => {
+  const root = gitRepo({
+    [TASKS_PATH]: item('PROOF-1', 'scripts/old.mjs', 'node scripts/old.mjs'),
+    'scripts/old.mjs': 'v1',
+  });
+  git(root, 'tag', 'v1.0.0');
+  git(root, 'mv', 'scripts/old.mjs', 'scripts/new.mjs');
+  git(root, 'commit', '-q', '-m', 'rename'); // rename detection would list only scripts/new.mjs
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-1', accept: 'node scripts/old.mjs' }]);
+});
+
+test('rerunAcceptance: `npm run build && npm test` is the full suite when one && part is the test_command', () => {
+  const root = gitRepo({
+    '.cto.json': '{"test_command": "npm test"}',
+    [TASKS_PATH]: item('PROOF-1', 'src/a.ts', 'npm run build && npm test') + item('PROOF-2', 'src/a.ts', 'npm run build && node scripts/x.mjs'),
+    'src/a.ts': 'v1', 'scripts/x.mjs': '',
+  });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'src/a.ts': 'v2' }, 'change a');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-2', accept: 'npm run build && node scripts/x.mjs' }]);
+});
+
+test('rerunAcceptance: a test_command with && matches itself, and a suite run with an extra non-build step is listed', () => {
+  const root = gitRepo({
+    '.cto.json': '{"test_command": "npm run build && npm test"}',
+    [TASKS_PATH]: item('PROOF-1', 'src/a.ts', 'npm run build && npm test') + item('PROOF-2', 'src/a.ts', 'npm run build && npm test && node scripts/e2e.mjs'),
+    'src/a.ts': 'v1', 'scripts/e2e.mjs': '',
+  });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'src/a.ts': 'v2' }, 'change a');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-2', accept: 'npm run build && npm test && node scripts/e2e.mjs' }]);
 });
 
 test('rerunAcceptance: with no tag the merge-base with main is the release, so a change made on main before the branch point is not listed', () => {

@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { evaluate, type EvalCtx } from './api.js';
 import { loadBrain, loadConfig, saveKeeping, type CtoConfig } from './brain.js';
+import { detectTestCommand } from './brief.js';
 import { estimateTokens } from './diff.js';
 import { FLOW_DIR, loadTasks } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
@@ -219,9 +220,22 @@ const folderIsTests = (dir: string, tracked: string[]) => {
   return files.length > 0 && files.every(isTestFile);
 };
 
-/** In the full suite: the test_command itself, or a command whose every path token is a test file or a folder of only test files. */
+const andParts = (s: string) => s.split('&&').map((p) => p.trim().replace(/\s+/g, ' '));
+// shortcut: only a build counts as an extra step beside the suite; widen if a repo's acceptance adds another setup step.
+const BUILD_STEP = /^(?:(?:npm|pnpm|yarn) run build|(?:npx )?tsc)(?: |$)/;
+
+/** The test_command's `&&` parts appear in order in cmd, and every other part is a build step. */
+function runsSuite(cmd: string, testCommand: string): boolean {
+  const c = andParts(cmd), t = andParts(testCommand);
+  for (let i = 0; i + t.length <= c.length; i++) {
+    if (t.every((p, j) => c[i + j] === p) && [...c.slice(0, i), ...c.slice(i + t.length)].every((p) => BUILD_STEP.test(p))) return true;
+  }
+  return false;
+}
+
+/** In the full suite: the test_command, alone or beside build steps, or a command whose every path token is a test file or a folder of only test files. */
 function inFullSuite(cmd: string, testCommand: string, tracked: string[]): boolean {
-  if (cmd === testCommand) return true;
+  if (testCommand && runsSuite(cmd, testCommand)) return true;
   const paths = cmd.split(/\s+/).map((w) => w.replace(/^["']+|["']+$/g, '')).filter(isPathToken).map(normPath);
   return paths.length > 0 && paths.every((p) => isTestFile(p) || folderIsTests(p, tracked));
 }
@@ -232,12 +246,12 @@ export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; acc
   const base = candidates.length ? releaseBase(root, cfg) : undefined;
   if (!base) return [];
   const changed = [
-    ...gitZ(root, ['diff', '--name-only', '-z', `${base}..HEAD`]) ?? [],
-    ...gitZ(root, ['diff', '--name-only', '-z', 'HEAD']) ?? [],
+    ...gitZ(root, ['diff', '--name-only', '--no-renames', '-z', `${base}..HEAD`]) ?? [],
+    ...gitZ(root, ['diff', '--name-only', '--no-renames', '-z', 'HEAD']) ?? [],
     ...gitZ(root, ['ls-files', '-z', '--others', '--exclude-standard']) ?? [],
   ].map(normPath);
   const tracked = gitZ(root, ['ls-files', '-z']) ?? [];
-  const testCommand = cfg.test_command.trim();
+  const testCommand = cfg.test_command.trim() || detectTestCommand(root);
   return candidates
     .filter((t) => touched(t.files, changed) && !inFullSuite(t.accept!.trim(), testCommand, tracked))
     .map((t) => ({ id: t.id, accept: t.accept! }));

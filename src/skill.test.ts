@@ -210,7 +210,7 @@ test('fewer re-reviews: code waiting for review blocks dispatch, conversation fi
 });
 
 test('test time: sub-agents and the reviewer never run a whole suite; the reviewer flags repeated or heavy new tests; the release audits tests with cto tests', () => {
-  assert.ok(FLOW_SKILL_TEXT.includes("run only your task's acceptance command and the test file you wrote, never a whole test suite"), 'sub-agent prompt');
+  assert.ok(FLOW_SKILL_TEXT.includes("run only your task's acceptance command and the test files you wrote or extended, never a whole test suite"), 'sub-agent prompt');
   const reviewer = AGENT_FILES['cto-reviewer.md'];
   assert.ok(reviewer.includes('running a single test file of the changed code). Never run a whole test suite'), 'reviewer runs no whole suite');
   assert.ok(reviewer.includes('A new test that repeats what an existing test already checks') && reviewer.includes('is a P2.'), 'reviewer flags test bloat');
@@ -313,6 +313,46 @@ test('tasks: a Tests line is written only after reading the existing test files,
   assert.ok(tasks.includes('Before writing a `## Tests` line, read the feature\'s existing test files (those in `## Tests` and under its `(files:)` folders)'), 'read existing tests first');
   assert.ok(tasks.includes('a scenario an existing file already covers is extended there, not given a new file'), 'extend, do not add a file');
   assert.ok(tasks.includes('Overlapping or needless tests found on the way are listed for the user'), 'overlap reported to the user');
+});
+
+test('PROOF-13: the read-existing-tests rule reaches cto-jev feature and work step 2, and a conversation fix waits for cto red before its tick', () => {
+  const feature = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev feature'), FLOW_SKILL_TEXT.indexOf('## cto-jev tasks'));
+  assert.ok(feature.includes('Before naming a file, read the existing tests of that code and extend the one that already covers the scenario.'), 'feature reads existing tests before naming a test file');
+  const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
+  assert.ok(work.includes('you add its plan line first, after reading the existing tests (extend one that already covers the scenario).'), 'work step 2 reads existing tests before the plan line');
+  assert.ok(work.includes('its line added to TASKS.md before dispatch (`cto-jev tasks` step 3)'), 'the (seq) line exists before dispatch and points at tasks step 3');
+  assert.ok(!work.includes('is a `(seq)` task of its own (step 3)'), 'the bare (step 3) pointer is gone');
+  assert.ok(work.includes('and the tick waits for `cto red <id>` to exit 0 (step 4)'), 'a conversation fix is not ticked before cto red');
+});
+
+test('PROOF-13: work step 4 says --base is the commit before the wave, fixes the test only on red_not_red, and treats a temp-copy test as not no-red', () => {
+  const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
+  assert.ok(work.includes('(`--base` is the commit before the wave, the sha the stop message prints)'), '--base is the commit before the wave');
+  assert.ok(work.includes('if it prints `red_not_red`, fix the test so it fails without the change; for any other result, follow the step `cto red` prints.'), 'only red_not_red says fix the test');
+  assert.ok(!work.includes('if it does not, fix the test'), 'the unconditional fix-the-test sentence is gone');
+  assert.ok(work.includes('A task whose test needs files a temp copy lacks (a local service, an ignored file) also gets `(no-red: <reason>)`'), 'a temp-copy test gets no-red, as the CONCEPT allows');
+  assert.ok(!work.includes('is not a no-red case'), 'the reversed rule is gone');
+  assert.ok(!work.includes('or a test that needs files a temp copy lacks'), 'the temp-copy case is removed from the no-red list');
+  assert.ok(work.includes('nor a parent with no acceptance line'), 'a parent with no acceptance line needs no cto red');
+});
+
+test('PROOF-13: overlapping or needless tests go in the run final report menu', () => {
+  const tasks = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev tasks'), FLOW_SKILL_TEXT.indexOf('## cto-jev work'));
+  assert.ok(tasks.includes("listed for the user, in the run's final report menu"), 'overlaps go in the final report menu');
+});
+
+test('PROOF-13: release re-run failures are fixed through cto-jev work before the merge, and that sentence comes before "Then prepare the merge"', () => {
+  const release = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev release'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
+  const fix = release.indexOf('one that fails becomes a P1 task that `cto-jev work` fixes before the merge');
+  assert.ok(fix >= 0, 'a failing re-run is fixed through cto-jev work');
+  assert.ok(fix < release.indexOf('Then prepare the merge'), 'the re-run fix comes before the merge is prepared');
+});
+
+test('PROOF-13: README red_first lists the exemptions the stop check applies, and says only tracked TASKS.md ticks are seen', () => {
+  const readme = readFileSync(join(import.meta.dirname, '..', 'README.md'), 'utf8');
+  assert.ok(readme.includes('Exempt: manual, dropped and `(no-red: …)` tasks, a parent with no acceptance line, `stage: prototype`, and a turn that changed only test files;'), 'exemptions match the code');
+  assert.ok(readme.includes('only ticks in `docs/cto_jev/features/*/TASKS.md` files that git tracks are seen'), 'only tracked ticks are seen');
+  assert.ok(!readme.includes('(manual, dropped and prototype tasks excepted)'), 'the old exemption list is gone');
 });
 
 test('release: every acceptance command cto tests lists to re-run is run again, and a failing one becomes a P1 task', () => {
