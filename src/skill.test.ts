@@ -401,5 +401,15 @@ test('FLOW-74: release step 4 says only the unit suite runs in prototype, as the
   const step4 = FLOW_SKILL_TEXT.split('\n').find((l) => l.startsWith('4. The whole unit suite')) ?? '';
   assert.ok(step4.includes('in build the whole end-to-end suite too'), 'end-to-end suite is required in build');
   assert.ok(step4.includes('in prototype only the unit suite runs, as the Stage section says'), 'prototype runs only the unit suite');
-  assert.ok(FLOW_SKILL_TEXT.includes('e2e 在 prototype 完全不跑') || FLOW_SKILL_TEXT.includes('No end-to-end test runs in prototype'), 'the Stage section says so too');
+  assert.ok(FLOW_SKILL_TEXT.includes('No end-to-end test runs in prototype'), 'the Stage section says so too');
+});
+
+test('release: open P2/P3 findings of the covered features run as one cleanup wave before the merge, listed by cto tests from git; that review files no new tasks', () => {
+  const step3 = FLOW_SKILL_TEXT.split('\n').find((l) => l.startsWith('3. P1 findings are fixed')) ?? '';
+  assert.ok(step3.includes('The release does not go out with open findings'), 'no open findings at release');
+  assert.ok(step3.includes('`cto tests` lists the open P2 and P3 review-finding tasks of the features this release covers') && step3.includes('computed from git'), 'the list comes from cto tests, not memory');
+  assert.ok(step3.includes('as one cleanup wave with one review, across features (the one exception to "a cleanup wave runs alone"), tasks parked for the user and `manual` ones excepted'), 'one wave, one review, as the CONCEPT says; parked and manual excepted');
+  assert.ok(FLOW_SKILL_TEXT.includes("no non-finding tasks join it (except the release's cleanup wave, which takes the open findings of every feature it covers"), 'the work rule names the exception, so the two rules agree');
+  assert.ok(step3.includes('writes what is below P1 into REVIEW.md under `Left for the user:`, never as new tasks'), 'the cleanup review does not chain');
+  assert.ok(!step3.includes('stay as tasks for after the release') && !step3.includes('which P2 should move up'), 'the old rule is gone');
 });

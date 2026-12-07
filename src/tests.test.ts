@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { loadBrain, loadConfig } from './brain.js';
-import { isCodeFile, isPlanned, isTestFile, parsePlan, readPlans, relatedPairs, rerunAcceptance, renderTests, runTests, screenTests, specParts, testFiles, unplannedTests, type Plan } from './tests.js';
+import { isCodeFile, isPlanned, isTestFile, openFindings, parsePlan, readPlans, relatedPairs, rerunAcceptance, renderTests, runTests, screenTests, specParts, testFiles, unplannedTests, type Plan } from './tests.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
 process.env.GIT_CONFIG_GLOBAL = join(mkdtempSync(join(tmpdir(), 'cto-gitconfig-')), 'gitconfig');
@@ -292,6 +292,22 @@ test('rerunAcceptance: in prototype e2e acceptance commands are left out, in bui
   assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((r) => r.id), ['P-1', 'P-2', 'P-3', 'P-4', 'P-5', 'P-6', 'P-7', 'P-8', 'P-9'], 'build: every command');
 });
 
+test('openFindings: open P2/P3 review findings of the features changed since the release are listed; P1, ticked, dropped, manual, other tasks and untouched features are not; none in prototype', () => {
+  const finding = (id: string, text: string, ticked = false, accept = 'npm test') => `- [${ticked ? 'x' : ' '}] ${id} ${text} (files: src/a.ts)\n  驗收: ${accept}\n`;
+  const proof = item('P-1', 'src/a.ts', 'npm test')
+    + finding('P-2', 'Review finding (wave P-1): fix x (P3)') + finding('P-3', 'Review finding (wave P-1): fix y (P2)')
+    + finding('P-4', 'Review finding (wave P-1): crash (P1)') + finding('P-5', 'Review finding (wave P-1): done (P3)', true)
+    + finding('P-6', 'Review finding (wave P-1): later (P3) (dropped: not needed)') + finding('P-7', 'Review finding (wave P-1): look (P3)', false, 'manual: colours @ /x')
+    + finding('P-8', 'New screen (P2)');
+  const other = '- [ ] O-1 Review finding (wave O-0): old (P3) (files: src/b.ts)\n  驗收: npm test\n';
+  const root = gitRepo({ [TASKS_PATH]: proof, 'docs/cto_jev/features/other/TASKS.md': other, 'src/a.ts': 'v1', 'src/b.ts': 'v1' });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'src/a.ts': 'v2' }, 'change a');
+  assert.deepEqual(openFindings(root, loadConfig(root)).map((f) => f.id), ['P-2', 'P-3']);
+  commit(root, { '.cto.json': '{"stage": "prototype"}' }, 'prototype');
+  assert.deepEqual(openFindings(root, loadConfig(root)), [], 'prototype: findings below P1 are not tasks');
+});
+
 test('rerunAcceptance: with no tag the merge-base with main is the release, so a change made on main before the branch point is not listed', () => {
   const root = gitRepo({
     [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs') + item('PROOF-2', 'scripts/y.mjs', 'node scripts/y.mjs'),
@@ -303,6 +319,18 @@ test('rerunAcceptance: with no tag the merge-base with main is the release, so a
   assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-2', accept: 'node scripts/y.mjs' }]);
 });
 
+test('runTests: open review findings of the changed features print as the cleanup to run before the merge', async () => {
+  const root = gitRepo({
+    [TASKS_PATH]: item('PROOF-1', 'src/a.ts', 'npm test') + '- [ ] PROOF-2 Review finding (wave PROOF-1): tidy x (P3) (files: src/a.ts)\n  驗收: npm test\n',
+    'src/a.ts': 'v1',
+  });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'src/a.ts': 'v2' }, 'change a');
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  const out = (await runTests(root, 'en')).join('\n');
+  assert.match(out, /Open review findings[^\n]*one cleanup wave before the merge\n  PROOF-2  Review finding \(wave PROOF-1\): tidy x/);
+});
+
 test('runTests: the acceptance section is not printed when nothing needs a re-run', async () => {
   const root = gitRepo({
     [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs'),
@@ -312,5 +340,6 @@ test('runTests: the acceptance section is not printed when nothing needs a re-ru
   globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
   const out = await runTests(root, 'en');
   assert.ok(!out.join('\n').includes('Acceptance to re-run'), 'no changed (files:) since the tag: no section');
+  assert.ok(!out.join('\n').includes('Open review findings'), 'no open finding: no cleanup section');
   assert.ok(out.some((l) => l.includes('Test screen')), 'the rest of the output is unchanged');
 });
