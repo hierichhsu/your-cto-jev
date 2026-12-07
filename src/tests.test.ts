@@ -278,6 +278,17 @@ test('rerunAcceptance: a test_command with && matches itself, and a suite run wi
   assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-2', accept: 'npm run build && npm test && node scripts/e2e.mjs' }]);
 });
 
+test('rerunAcceptance: in prototype e2e acceptance commands are left out, in build they are listed', () => {
+  const tasks = item('P-1', 'src/a.ts', 'npx playwright test e2e/chat/') + item('P-2', 'src/a.ts', 'node scripts/smoke.mjs')
+    + item('P-3', 'src/a.ts', 'node --test tests/e2e/flow.mjs') + item('P-4', 'src/a.ts', 'npx cypress run');
+  const root = gitRepo({ '.cto.json': '{"stage": "prototype"}', [TASKS_PATH]: tasks, 'src/a.ts': 'v1', 'scripts/smoke.mjs': '' });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'src/a.ts': 'v2' }, 'change a');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((r) => r.id), ['P-2'], 'prototype: only the smoke command');
+  commit(root, { '.cto.json': '{"stage": "build"}' }, 'switch to build');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((r) => r.id), ['P-1', 'P-2', 'P-3', 'P-4'], 'build: every command');
+});
+
 test('rerunAcceptance: with no tag the merge-base with main is the release, so a change made on main before the branch point is not listed', () => {
   const root = gitRepo({
     [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs') + item('PROOF-2', 'scripts/y.mjs', 'node scripts/y.mjs'),

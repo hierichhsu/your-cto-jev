@@ -240,6 +240,9 @@ function inFullSuite(cmd: string, testCommand: string, tracked: string[]): boole
   return paths.length > 0 && paths.every((p) => isTestFile(p) || folderIsTests(p, tracked));
 }
 
+/** An end-to-end command: it names playwright or cypress, or a path under an `e2e/` folder. */
+const isE2eCommand = (cmd: string) => /\b(playwright|cypress)\b/.test(cmd) || /(^|[\s"'/])e2e\//.test(cmd);
+
 /** Ticked tasks whose (files:) changed since the last release and whose acceptance command is not in the full suite. */
 export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; accept: string }[] {
   const candidates = loadTasks(root).filter((t) => t.done && !!t.accept && !isManualAccept(t.accept) && !isDropped(t));
@@ -254,6 +257,7 @@ export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; acc
   const testCommand = cfg.test_command.trim() || detectTestCommand(root);
   return candidates
     .filter((t) => touched(t.files, changed) && !inFullSuite(t.accept!.trim(), testCommand, tracked))
+    .filter((t) => cfg.stage !== 'prototype' || !isE2eCommand(t.accept!)) // no e2e runs before the UI is final
     .map((t) => ({ id: t.id, accept: t.accept! }));
 }
 
