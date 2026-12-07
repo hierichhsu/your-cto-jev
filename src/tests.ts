@@ -244,16 +244,36 @@ function inFullSuite(cmd: string, testCommand: string, tracked: string[]): boole
 // An e2e folder as a path part (`e2e/`, `--dir=e2e/`, `tests\e2e\x`), the bare word, or a script name part (`test:e2e`); `e2e.mjs` is a file, not the folder.
 const isE2eCommand = (cmd: string) => /\b(playwright|cypress)\b/.test(cmd) || /(^|[\s"'/\\=:])e2e([\s"'/\\:]|$)/.test(cmd);
 
-/** Ticked tasks whose (files:) changed since the last release and whose acceptance command is not in the full suite. */
-export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; accept: string }[] {
-  const candidates = loadTasks(root).filter((t) => t.done && !!t.accept && !isManualAccept(t.accept) && !isDropped(t));
-  const base = candidates.length ? releaseBase(root, cfg) : undefined;
-  if (!base) return [];
-  const changed = [
+/** Files changed since the last release: committed since it, uncommitted, and untracked. Undefined when no release base is found. */
+function changedSinceRelease(root: string, cfg: CtoConfig): string[] | undefined {
+  const base = releaseBase(root, cfg);
+  if (!base) return undefined;
+  return [
     ...gitZ(root, ['diff', '--name-only', '--no-renames', '-z', `${base}..HEAD`]) ?? [],
     ...gitZ(root, ['diff', '--name-only', '--no-renames', '-z', 'HEAD']) ?? [],
     ...gitZ(root, ['ls-files', '-z', '--others', '--exclude-standard']) ?? [],
   ].map(normPath);
+}
+
+// shortcut: only the `Review finding (` marker counts; older findings in free wording are not listed, since phrase matching also caught feature tasks ("from the review screen").
+const isFindingText = (text: string) => text.startsWith('Review finding (');
+
+/** Open P2/P3 review-finding tasks of the features this release covers (a task's (files:) changed since the last release): the cleanup wave to run before the merge. None in prototype, where findings below P1 are not tasks. */
+export function openFindings(root: string, cfg: CtoConfig): { id: string; text: string }[] {
+  if (cfg.stage === 'prototype') return [];
+  const tasks = loadTasks(root);
+  const open = tasks.filter((t) => !t.done && !isDropped(t) && t.priority !== 'P1' && isFindingText(t.text) && !(t.accept && isManualAccept(t.accept)));
+  const changed = open.length ? changedSinceRelease(root, cfg) : undefined;
+  if (!changed) return [];
+  const covered = new Set(tasks.filter((t) => touched(t.files, changed)).map((t) => t.feature));
+  return open.filter((t) => covered.has(t.feature)).map((t) => ({ id: t.id, text: t.text }));
+}
+
+/** Ticked tasks whose (files:) changed since the last release and whose acceptance command is not in the full suite. */
+export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; accept: string }[] {
+  const candidates = loadTasks(root).filter((t) => t.done && !!t.accept && !isManualAccept(t.accept) && !isDropped(t));
+  const changed = candidates.length ? changedSinceRelease(root, cfg) : undefined;
+  if (!changed) return [];
   const tracked = gitZ(root, ['ls-files', '-z']) ?? [];
   const testCommand = cfg.test_command.trim() || detectTestCommand(root);
   return candidates
@@ -271,5 +291,7 @@ export async function runTests(root: string, lang: Lang): Promise<string[]> {
   saveKeeping(root, brain);
   const rerun = rerunAcceptance(root, cfg);
   const rerunLines = rerun.length ? [tr(lang, 'tests_rerun', { list: rerun.map((x) => `  ${x.id}  ${x.accept}`).join('\n') })] : [];
-  return [...head, ...renderTests(r, lang), ...rerunLines];
+  const findings = openFindings(root, cfg);
+  const findingLines = findings.length ? [tr(lang, 'tests_findings', { list: findings.map((x) => `  ${x.id}  ${x.text.slice(0, 100)}`).join('\n') })] : [];
+  return [...head, ...renderTests(r, lang), ...rerunLines, ...findingLines];
 }
