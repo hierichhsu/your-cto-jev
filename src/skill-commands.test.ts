@@ -41,6 +41,10 @@ type Mention = { word: string; second?: string; flags: string[]; hook?: string; 
 
 const MARKDOWN_BEFORE = /(?:&&|\|\||[;|(]|\$)$/;
 const MESSAGE_BEFORE = /(?:&&|\|\||[|(\$]|(?:\brun|\bRun|跑|執行)\s*`?)$/;
+// A colon or an opening quote right before the mention: it counts only when the rest reads as a command
+// (`Usage: cto chek`, `'cto chek'`), so `'cto will check your repo'` stays prose.
+const MESSAGE_LEAD = /[:'"“「]$/;
+const COMMAND_REST = /^\s*(?:$|[;'"`,.:)\]]|\[|--|<)/;
 
 function codeSpans(text: string): string[] {
   const spans: string[] = [];
@@ -64,8 +68,10 @@ function mentions(text: string, scan: Scan = 'markdown'): Mention[] {
       const titleOnly = scan === 'message' && /['"]$/.test(before) && /^['"]/.test(span.slice(m.index + m[0].length));
       // In a message a real subcommand counts anywhere, so a usage line or a prose-led command is still checked.
       const knownInMessage = scan === 'message' && SUBCOMMANDS.has(m[1]);
-      if (before !== '' && !titleOnly && !knownInMessage && !commandBefore.test(before)) continue;
-      const seg = span.slice(m.index + m[0].length).split(/&&|\|\||[;|>]|\s#/)[0];
+      const rest = span.slice(m.index + m[0].length);
+      const leadCommand = scan === 'message' && MESSAGE_LEAD.test(before) && COMMAND_REST.test(rest);
+      if (before !== '' && !titleOnly && !knownInMessage && !leadCommand && !commandBefore.test(before)) continue;
+      const seg = rest.split(/&&|\|\||[;|>]|\s#/)[0];
       const flags = [...seg.matchAll(/(?<![\w-])(--[a-z][a-z-]*)/g)].map((f) => f[1]);
       const first = seg.trim().split(/\s+/)[0];
       const hook = m[1] === '--hook' ? first : undefined;
@@ -151,6 +157,15 @@ test('the extractor checks i18n messages that name a cto command, and skips pros
   assert.ok(!found.some((f) => f.includes('"cto is"')), 'prose in a message is not a command');
   const usage = unknownIn('msg', "  u: () => 'Usage: cto red --refresh',", 'message');
   assert.ok(usage.some((f) => f.includes('unknown flag "--refresh" after "cto red"')), usage.join('\n'));
+});
+
+test('a cto mention after a colon or a quote is checked when it reads as a command, and prose there is skipped', () => {
+  const usage = unknownIn('msg', "  u: () => 'Usage: cto chek',", 'message');
+  assert.ok(usage.some((f) => f.includes('unknown subcommand "cto chek"')), usage.join('\n'));
+  const quoted = unknownIn('msg', "  q: () => 'cto chek',", 'message');
+  assert.ok(quoted.some((f) => f.includes('unknown subcommand "cto chek"')), quoted.join('\n'));
+  assert.deepEqual(unknownIn('msg', "  p: () => 'cto will check your repo',", 'message'), []);
+  assert.deepEqual(unknownIn('msg', "  n: () => 'Note: cto will check',", 'message'), []);
 });
 
 // Strict: a deliberate exception goes into ALLOWED with a `// finding:` line, never into a todo (a todo never fails the run).

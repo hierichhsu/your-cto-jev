@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { recordRed } from './brain.js';
 import { loadTasks, type Task } from './flow.js';
 import { t, type Lang } from './i18n.js';
@@ -18,6 +19,11 @@ const MAX_BUFFER = 256 * 1024 * 1024;
 // The last lines of an acceptance run, shown when it does not prove the change: enough for one failing test in TAP (Node 22 to a pipe), its YAML block plus the summary.
 const TAIL_LINES = 40;
 const TAIL_BYTES = 16 * 1024;
+// Result lines (TAP ok / not ok, spec reporter ✔ / ✖) are kept beyond the tail, so a failure is not cut off by a later test or a long stack.
+const RESULT = /^\s*((not )?ok \d+ -|[✔✖] )/;
+const FAILED = /^\s*(not ok \d+ -|✖ )/;
+const RESULT_LINES = 100;
+const RESULT_CHARS = 300;
 
 const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
   execFileSync('git', ['--no-optional-locks', ...args], { cwd, env, encoding: 'utf8', maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -179,25 +185,65 @@ function killTree(pid: number | undefined): void {
 }
 
 /**
- * Exit code of the command, or 'timeout' once the deadline passes (the whole process tree is killed then), and the last
- * lines it printed. Output is kept only as a tail, so a chatty suite cannot grow memory.
+ * Exit code of the command, or 'timeout' once the deadline passes (the whole process tree is killed then), and the lines
+ * to show: its last lines, plus the result lines that fell out of them. Output is kept only as a bounded window and a
+ * bounded list of result lines, so a chatty suite cannot grow memory.
  */
-function runAccept(cmd: string, cwd: string, deadline: number): Promise<{ exit: number | 'timeout'; tail: string[] }> {
+function runAccept(cmd: string, cwd: string, deadline: number): Promise<{ exit: number | 'timeout'; lines: string[] }> {
   const sh = shellFor(cmd);
   return new Promise((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
     let out: Buffer = Buffer.alloc(0);
+    const results: string[] = [];
+    const addResult = (line: string) => {
+      const l = line.replace(/\r$/, '');
+      if (!RESULT.test(l)) return;
+      results.push(l);
+      // A passing line goes first: a failure is what the reader needs, however many passes come after it.
+      if (results.length > RESULT_LINES) results.splice(Math.max(0, results.findIndex((r) => !FAILED.test(r))), 1);
+    };
+    let skipToLine = false; // the window was emptied inside a long line: drop the rest of that line from later chunks
+    const keepTail = (chunk: Buffer) => {
+      if (skipToLine) {
+        const nl = chunk.indexOf(0x0a);
+        if (nl < 0) return;
+        chunk = chunk.subarray(nl + 1);
+        skipToLine = false;
+      }
+      out = Buffer.concat([out, chunk]);
+      if (out.length <= TAIL_BYTES * 2) return;
+      out = out.subarray(-TAIL_BYTES);
+      // A byte cut can land inside a character or a line: start after the first line break in the window.
+      const nl = out.indexOf(0x0a);
+      if (nl >= 0) out = out.subarray(nl + 1);
+      else { out = Buffer.alloc(0); skipToLine = true; }
+    };
+    // One reader per pipe: a character split across two chunks is decoded whole, and a line is kept only up to RESULT_CHARS.
+    const reader = () => {
+      const dec = new StringDecoder('utf8');
+      let open = '';
+      const feed = (text: string) => {
+        const [first, ...rest] = text.split('\n');
+        open = (open + first).slice(0, RESULT_CHARS);
+        for (const line of rest) { addResult(open); open = line.slice(0, RESULT_CHARS); }
+      };
+      return {
+        data: (chunk: Buffer) => { keepTail(chunk); feed(dec.write(chunk)); },
+        end: () => { feed(dec.end()); addResult(open); },
+      };
+    };
+    const stdout = reader();
+    const stderr = reader();
     const finish = (exit: number | 'timeout') => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      stdout.end();
+      stderr.end();
       const tail = out.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-TAIL_LINES);
-      resolve({ exit, tail });
-    };
-    const keep = (chunk: Buffer) => {
-      out = Buffer.concat([out, chunk]);
-      if (out.length > TAIL_BYTES * 2) out = out.subarray(-TAIL_BYTES);
+      const shown = new Set(tail.map((l) => l.slice(0, RESULT_CHARS)));
+      resolve({ exit, lines: [...results.filter((r) => !shown.has(r)), ...tail] });
     };
     // A child test runner that inherits NODE_TEST_CONTEXT reports to the parent runner and exits 0 on failure.
     const env = { ...process.env };
@@ -206,8 +252,8 @@ function runAccept(cmd: string, cwd: string, deadline: number): Promise<{ exit: 
       cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: sh.verbatim,
       detached: process.platform !== 'win32', // its own process group, so kill(-pid) reaches the whole tree
     });
-    child.stdout?.on('data', keep);
-    child.stderr?.on('data', keep);
+    child.stdout?.on('data', stdout.data);
+    child.stderr?.on('data', stderr.data);
     timer = setTimeout(() => { killTree(child.pid); finish('timeout'); }, Math.max(0, deadline - Date.now()));
     child.on('error', () => finish(1));
     // 'exit' can fire before the pipes are drained; wait for 'close', but not for a grandchild that keeps them open.
@@ -246,10 +292,10 @@ async function proveIn(root: string, dir: string, task: Task, sha: string, chang
   // Control first: if the new code fails, a red run proves nothing.
   const controlRun = await runAccept(accept, control, deadline);
   if (controlRun.exit === 'timeout') return timedOut();
-  if (controlRun.exit !== 0) return { code: 1, lines: [t(lang, 'red_control_failed', { id, accept }), ...controlRun.tail] };
+  if (controlRun.exit !== 0) return { code: 1, lines: [t(lang, 'red_control_failed', { id, accept }), ...controlRun.lines] };
   const redRun = await runAccept(accept, copy, deadline);
   if (redRun.exit === 'timeout') return timedOut();
-  if (redRun.exit === 0) return { code: 1, lines: [t(lang, 'red_not_red', { id, accept, files: related.join(', ') }), ...redRun.tail] };
+  if (redRun.exit === 0) return { code: 1, lines: [t(lang, 'red_not_red', { id, accept, files: related.join(', ') }), ...redRun.lines] };
   recordRed(root, `${task.feature}:${id}`);
   return { code: 0, lines: [t(lang, 'red_proven', { id })] };
 }
@@ -281,8 +327,13 @@ export async function red(root: string, id: string | undefined, opts: RedOptions
   const tests = changed.filter((f) => TEST_FILE.test(f));
   const planned = readPlans(root).find((p) => p.feature === task.feature)?.paths ?? [];
   // A test deleted in the working tree has nothing to run: the copies would lose it and the run would fail for the wrong reason.
-  const related = relatedTests(task, tests, planned).filter((f) => existsSync(join(root, f)));
-  if (!related.length) return { code: 1, lines: [say('red_no_tests', { excluded: tests.join(', ') })] };
+  const relatedAll = relatedTests(task, tests, planned);
+  const deleted = relatedAll.filter((f) => !existsSync(join(root, f)));
+  const related = relatedAll.filter((f) => !deleted.includes(f));
+  if (!related.length) {
+    const excluded = tests.filter((f) => !relatedAll.includes(f)).join(', ');
+    return { code: 1, lines: [say('red_no_tests', { excluded, deleted: deleted.join(', ') })] };
+  }
 
   const dir = mkdtempSync(join(tmpdir(), 'cto-red-'));
   let out: RedResult;

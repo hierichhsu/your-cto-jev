@@ -241,7 +241,8 @@ function inFullSuite(cmd: string, testCommand: string, tracked: string[]): boole
 }
 
 /** An end-to-end command: it names playwright or cypress, or a path under an `e2e/` folder. */
-const isE2eCommand = (cmd: string) => /\b(playwright|cypress)\b/.test(cmd) || /(^|[\s"'/])e2e\//.test(cmd);
+// An e2e folder as a path part (`e2e/`, `--dir=e2e/`, `tests\e2e\x`), the bare word, or a script name part (`test:e2e`); `e2e.mjs` is a file, not the folder.
+const isE2eCommand = (cmd: string) => /\b(playwright|cypress)\b/.test(cmd) || /(^|[\s"'/\\=:])e2e([\s"'/\\:]|$)/.test(cmd);
 
 /** Ticked tasks whose (files:) changed since the last release and whose acceptance command is not in the full suite. */
 export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; accept: string }[] {
