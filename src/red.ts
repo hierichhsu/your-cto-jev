@@ -15,8 +15,8 @@ export interface RedResult { code: number; lines: string[]; copy?: string }
 const BUDGET_MS = 9 * 60_000;
 const OLD_COPY_MS = 60 * 60_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
-// The last lines of an acceptance run, shown when it does not prove the change: enough for a failing assertion.
-const TAIL_LINES = 20;
+// The last lines of an acceptance run, shown when it does not prove the change: enough for one failing test in TAP (Node 22 to a pipe), its YAML block plus the summary.
+const TAIL_LINES = 40;
 const TAIL_BYTES = 16 * 1024;
 
 const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
@@ -210,7 +210,12 @@ function runAccept(cmd: string, cwd: string, deadline: number): Promise<{ exit: 
     child.stderr?.on('data', keep);
     timer = setTimeout(() => { killTree(child.pid); finish('timeout'); }, Math.max(0, deadline - Date.now()));
     child.on('error', () => finish(1));
-    child.on('exit', (code) => finish(code ?? 1));
+    // 'exit' can fire before the pipes are drained; wait for 'close', but not for a grandchild that keeps them open.
+    child.on('exit', (code) => {
+      if (timer) clearTimeout(timer); // it exited: never report a timeout or kill a pid that may be reused
+      child.on('close', () => finish(code ?? 1));
+      setTimeout(() => finish(code ?? 1), 2000).unref();
+    });
   });
 }
 

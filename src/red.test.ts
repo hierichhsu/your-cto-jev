@@ -104,7 +104,8 @@ test('cto red: a test that also passes on the old code is red_not_red, names the
   assert.match(text, /red_not_red/);
   assert.ok(text.includes(ACCEPT), 'names the acceptance command');
   assert.ok(text.includes('src/a.test.mjs'), 'names the test file run');
-  assert.match(text, /✔ add again/, 'shows the output of the red run, which passed the new test');
+  // Node 22 prints TAP to a pipe, Node 23+ the spec reporter.
+  assert.match(text, /(✔|(?<!not )\bok \d+ -) add again/, 'shows the output of the red run, which passed the new test');
   assert.equal(loadBrain(root).red, undefined, 'nothing recorded');
 });
 
@@ -116,7 +117,7 @@ test('cto red: a new test that also fails on the new code is red_control_failed'
   assert.equal(r.code, 1);
   assert.match(r.lines.join('\n'), /red_control_failed/);
   assert.match(r.lines.join('\n'), /"red_first": false/, 'says how to turn the check off when the tests cannot run in a copy');
-  assert.match(r.lines.join('\n'), /✖ wrong/, 'shows the output of the failing control run');
+  assert.match(r.lines.join('\n'), /(✖|\bnot ok \d+ -) wrong/, 'shows the output of the failing control run');
   assert.equal(loadBrain(root).red, undefined);
 });
 
