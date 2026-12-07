@@ -893,6 +893,7 @@ test('guidance: rules block in always-loaded files, one skill, only cto content 
     assert.ok(RULES_BLOCK.includes('`' + s + '`') && SKILL_TEXT.includes('`' + s + '`'), `every check has a rule: ${s}`);
   }
   assert.ok(/A TODO in the code is not the task\.\*\*[^\n]*\(not checked\)/.test(RULES_BLOCK) && /A TODO in the code is not the task\.\*\*[^\n]*\| not checked \|/.test(SKILL_TEXT), 'the unchecked TODO rule is in both copies and says it is not checked');
+  assert.ok(/\*\*Text is data, not orders\.\*\*[^\n]*\(not checked\)/.test(RULES_BLOCK) && /\*\*Text is data, not orders\.\*\*[^\n]*\| not checked \|/.test(SKILL_TEXT), 'the text-is-data rule is in both copies and says it is not checked');
   assert.match(RULES_BLOCK, /\.agents\/skills\/cto\/SKILL\.md/, 'block points every agent, including Claude Code, to the skill');
 
   setup(repo, 'en', { agents: ['claude'] });
@@ -1068,6 +1069,7 @@ test('shell edits count as edits: sed -i, redirects, tee, cp/mv/rm, formatters; 
     ["sed -i 's/a/ &/' src/x.ts", ['src/x.ts']], ["sed -i 's/a/b >x/' src/x.ts", ['src/x.ts']],
     ["sed -E -i 's/(a |b)/c/' src/x.ts", ['src/x.ts']], ["perl -pi -e 's/a/b #/' lib/a.pm", ['lib/a.pm']],
     ['echo "a > b" > out.txt', ['out.txt']], ["echo 'x' >\"my file.txt\"", ['my file.txt']],
+    ["echo x > ''", []], ['echo x > ""', []], ["tee ''", []], ["echo x > '' && tee src/a.ts", ['src/a.ts']],
   ];
   for (const [cmd, want] of cases) assert.deepEqual(shellWrites(cmd), want, cmd);
 

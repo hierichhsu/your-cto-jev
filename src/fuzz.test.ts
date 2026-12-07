@@ -168,8 +168,8 @@ function fuzz<I, O>(t: TestContext, spec: Spec<I, O>): void {
 
 test('fuzz shellWrites: no throw, same result twice', (t) => fuzz(t, { salt: 1, gen: genShell, run: shellWrites }));
 
-// Known: a quoted empty target (`> ''`, `tee ""`) comes back as "" (clean() strips both quotes); FLOW-70 fixes it.
-test('fuzz shellWrites: every path a non-empty string', { todo: 'output: shellWrites returns "" for `> \'\'` and `tee ""` (empty quoted target), FLOW-70' }, (t) => fuzz(t, {
+// A quoted empty target (`> ''`, `tee ""`) names no file; shellWrites drops it (FLOW-70).
+test('fuzz shellWrites: every path a non-empty string', (t) => fuzz(t, {
   salt: 1,
   gen: genShell,
   run: shellWrites,
