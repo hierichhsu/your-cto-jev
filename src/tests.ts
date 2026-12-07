@@ -255,11 +255,14 @@ function changedSinceRelease(root: string, cfg: CtoConfig): string[] | undefined
   ].map(normPath);
 }
 
+// shortcut: only the `Review finding (` marker counts; older findings in free wording are not listed, since phrase matching also caught feature tasks ("from the review screen").
+const isFindingText = (text: string) => text.startsWith('Review finding (');
+
 /** Open P2/P3 review-finding tasks of the features this release covers (a task's (files:) changed since the last release): the cleanup wave to run before the merge. None in prototype, where findings below P1 are not tasks. */
 export function openFindings(root: string, cfg: CtoConfig): { id: string; text: string }[] {
   if (cfg.stage === 'prototype') return [];
   const tasks = loadTasks(root);
-  const open = tasks.filter((t) => !t.done && !isDropped(t) && t.priority !== 'P1' && /^Review finding\b/.test(t.text) && !(t.accept && isManualAccept(t.accept)));
+  const open = tasks.filter((t) => !t.done && !isDropped(t) && t.priority !== 'P1' && isFindingText(t.text) && !(t.accept && isManualAccept(t.accept)));
   const changed = open.length ? changedSinceRelease(root, cfg) : undefined;
   if (!changed) return [];
   const covered = new Set(tasks.filter((t) => touched(t.files, changed)).map((t) => t.feature));

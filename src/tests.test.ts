@@ -298,12 +298,13 @@ test('openFindings: open P2/P3 review findings of the features changed since the
     + finding('P-2', 'Review finding (wave P-1): fix x (P3)') + finding('P-3', 'Review finding (wave P-1): fix y (P2)')
     + finding('P-4', 'Review finding (wave P-1): crash (P1)') + finding('P-5', 'Review finding (wave P-1): done (P3)', true)
     + finding('P-6', 'Review finding (wave P-1): later (P3) (dropped: not needed)') + finding('P-7', 'Review finding (wave P-1): look (P3)', false, 'manual: colours @ /x')
-    + finding('P-8', 'New screen (P2)');
+    + finding('P-8', 'New screen (P2)') + finding('P-9', 'Remove the export button from the review screen (P2)') + finding('P-10', 'Add review finding export (P3)')
+    + finding('P-11', 'Review screen for admins (P2)');
   const other = '- [ ] O-1 Review finding (wave O-0): old (P3) (files: src/b.ts)\n  驗收: npm test\n';
   const root = gitRepo({ [TASKS_PATH]: proof, 'docs/cto_jev/features/other/TASKS.md': other, 'src/a.ts': 'v1', 'src/b.ts': 'v1' });
   git(root, 'tag', 'v1.0.0');
   commit(root, { 'src/a.ts': 'v2' }, 'change a');
-  assert.deepEqual(openFindings(root, loadConfig(root)).map((f) => f.id), ['P-2', 'P-3']);
+  assert.deepEqual(openFindings(root, loadConfig(root)).map((f) => f.id), ['P-2', 'P-3'], 'only the `Review finding (` marker counts: feature tasks that mention a review are not findings');
   commit(root, { '.cto.json': '{"stage": "prototype"}' }, 'prototype');
   assert.deepEqual(openFindings(root, loadConfig(root)), [], 'prototype: findings below P1 are not tasks');
 });
@@ -328,7 +329,7 @@ test('runTests: open review findings of the changed features print as the cleanu
   commit(root, { 'src/a.ts': 'v2' }, 'change a');
   globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
   const out = (await runTests(root, 'en')).join('\n');
-  assert.match(out, /Open review findings[^\n]*one cleanup wave before the merge\n  PROOF-2  Review finding \(wave PROOF-1\): tidy x/);
+  assert.match(out, /Open review findings[^\n]*one cleanup wave before the merge \(skip any you parked for the user\)\n  PROOF-2  Review finding \(wave PROOF-1\): tidy x/);
 });
 
 test('runTests: the acceptance section is not printed when nothing needs a re-run', async () => {

@@ -365,7 +365,7 @@ const messages: Record<Lang, Record<string, Msg>> = {
     red_kept: (v) => `[cto] 複本保留在 ${v.path}（不需要時整個資料夾刪掉）`,
     red_missing: (v) => `[cto] ${v.id} 打勾了，但沒有紅燈證明。先跑 \`cto red ${v.id} --base ${v.base}\`（舊 code 上要失敗、新 code 上要通過）；行為不變的任務在任務行標 \`(no-red: 理由)\`，理由寫進 REVIEW.md。`,
     tests_rerun: (v) => `要重跑的驗收（上次 release 之後 (files:) 改過、驗收不在全套測試裡）：\n${v.list}`,
-    tests_findings: (v) => `開著的 review 發現（這次 release 涵蓋的 feature）：merge 前先跑成一波 cleanup\n${v.list}`,
+    tests_findings: (v) => `開著的 review 發現（這次 release 涵蓋的 feature）：merge 前先跑成一波 cleanup（你擱著等使用者的 task 不跑）\n${v.list}`,
   },
   en: {
     reason_402: () => 'out of credits',
@@ -678,7 +678,7 @@ const messages: Record<Lang, Record<string, Msg>> = {
     red_kept: (v) => `[cto] Copy kept at ${v.path} (delete the folder when you no longer need it)`,
     red_missing: (v) => `[cto] ${v.id} was ticked without a red proof. Run \`cto red ${v.id} --base ${v.base}\` (the old code must fail, the new code must pass), or mark the task \`(no-red: <reason>)\` and write the reason in REVIEW.md.`,
     tests_rerun: (v) => `Acceptance to re-run (its (files:) changed since the last release, and it is not part of the full suite):\n${v.list}`,
-    tests_findings: (v) => `Open review findings in the features this release covers: run them as one cleanup wave before the merge\n${v.list}`,
+    tests_findings: (v) => `Open review findings in the features this release covers: run them as one cleanup wave before the merge (skip any you parked for the user)\n${v.list}`,
   },
 };
 
