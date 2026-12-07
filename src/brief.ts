@@ -3,7 +3,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshErrors, loadBrain, loadConfig } from './brain.js';
 import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
+import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
+import { isCodeFile, isTestFile, parsePlan } from './tests.js';
 import { BOX, isManualAccept } from './turn.js';
 
 /** Terminal columns: CJK and full-width characters take two. Lives here, not in setupui.ts, so the hook path never loads clack. */
@@ -65,10 +67,11 @@ const HEADINGS: [string, string[]][] = [
 const NOT_CODE = new Set(['node_modules', 'dist', 'build', 'docs', 'test', 'tests', '__tests__', 'coverage']);
 const ISSUE_CAP = 12;
 
-/** Consistency problems in the flow docs, one per line, in English. Empty when the repo does not use the flow or all is well. */
-export function flowIssues(root: string): string[] {
+/** Consistency problems in the flow docs, one per line, in `lang` (English by default; the zh-TW strings are the only localized ones). Empty when the repo does not use the flow or all is well. */
+export function flowIssues(root: string, lang: Lang = 'en'): string[] {
   if (!existsSync(join(root, FLOW_DIR, 'features'))) return [];
   const out: string[] = [];
+  const testPlan = loadConfig(root).test_plan;
   // `file` is relative to docs/cto_jev; a missing file is reported by the feature-file check, not here.
   const headings = (file: string, names: string[]) => {
     let text: string;
@@ -119,6 +122,9 @@ export function flowIssues(root: string): string[] {
     let spec = '';
     try { spec = readFileSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md'), 'utf8'); } catch { /* reported as a missing file above */ }
     if (userFacing && spec && !/^##\s*Acceptance\s*$/m.test(spec)) out.push(`features/${slug}/SPEC.md: open user-facing tasks but no ## Acceptance scenarios to test`);
+    // Only a command-accepted open task asks for a plan; a SPEC that is missing is the missing-file check's issue.
+    const commanded = tasks.some((t) => t.feature === slug && !t.done && !!t.accept && !isManualAccept(t.accept));
+    if (testPlan && commanded && existsSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md')) && !parsePlan(spec).hasSection) out.push(tr(lang, 'flow_missing_tests', { slug }));
   }
   for (const [file, names] of HEADINGS) headings(file, names);
   return out.length > ISSUE_CAP ? [...out.slice(0, ISSUE_CAP), `… ${out.length - ISSUE_CAP} more`] : out;
@@ -130,8 +136,48 @@ export function issueTotal(issues: string[]): number {
   return more ? ISSUE_CAP + Number(more[1]) : issues.length;
 }
 
+const TESTS_FILES_MAX = 3000; // more test and code files than this: count files, do not read them
+
+const trackedFiles = (root: string): string[] => {
+  try { return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return []; }
+};
+
+/** `\n` count, plus one when the last line has no `\n`; an empty file is 0. A tracked file gone from the working tree is 0. */
+export function lineCount(path: string): number {
+  let buf: Buffer;
+  try { buf = readFileSync(path); } catch { return 0; }
+  if (!buf.length) return 0;
+  let n = 0;
+  for (let i = buf.indexOf(0x0a); i !== -1; i = buf.indexOf(0x0a, i + 1)) n++; // indexOf runs in native code; a per-byte loop does not
+  return buf[buf.length - 1] === 0x0a ? n : n + 1;
+}
+
+/**
+ * The test-versus-code volume line, with `!!` and its sentences in prototype when the tests outnumber the code. Empty when
+ * both sides have no lines. Over TESTS_FILES_MAX files the counts are of files and nothing is read.
+ */
+export function testsLines(root: string, prototype: boolean, testPlan: boolean, lang: Lang = 'en'): string[] {
+  const files = trackedFiles(root);
+  const tests = files.filter(isTestFile);
+  const code = files.filter(isCodeFile);
+  let line: string;
+  let over: boolean;
+  if (tests.length + code.length > TESTS_FILES_MAX) {
+    line = `Tests  ${tests.length} / ${code.length} files`;
+    over = tests.length > code.length;
+  } else {
+    const t = tests.reduce((n, f) => n + lineCount(join(root, f)), 0);
+    const c = code.reduce((n, f) => n + lineCount(join(root, f)), 0);
+    if (!t && !c) return [];
+    line = `Tests  ${t} / ${c} lines${c ? ` (${(t / c).toFixed(1)}×)` : ''}`;
+    over = t > c;
+  }
+  if (!prototype || !over) return [line];
+  return [`${line}  !!`, `  ${tr(lang, 'brief_tests_over')}`, ...(testPlan ? [] : [`  ${tr(lang, 'brief_tests_plan_off')}`])];
+}
+
 /** The development flow (docs/cto_jev/features): Ready and Blocked tasks, pending sign-offs, unknown fields. Empty when the repo does not use it. */
-export function flowLines(root: string): string[] {
+export function flowLines(root: string, lang: Lang = 'en'): string[] {
   if (!existsSync(join(root, FLOW_DIR, 'features'))) return [];
   try { writeIndex(root); } catch { /* read-only checkout (CI): brief still reads, it just cannot refresh INDEX.md */ }
   const rows = featureIndex(root);
@@ -164,7 +210,7 @@ export function flowLines(root: string): string[] {
     for (const b of blocked.slice(0, 8)) L.push(line(b.task, `waiting on ${b.waitingOn.map((id) => (ids.has(id) ? id : `${id} (missing)`)).join(', ')}`));
     if (blocked.length > 8) L.push(`  … ${blocked.length - 8} more`);
   }
-  const issues = flowIssues(root);
+  const issues = flowIssues(root, lang);
   if (issues.length) L.push('', `Flow issues · ${issueTotal(issues)}`, ...issues.map((i) => `  ${i}`));
   const unknown = ['PRODUCT.md', 'ARCHITECTURE.md'].map((f) => [f, unknownCount(join(root, FLOW_DIR, f))] as const).filter(([, n]) => n > 0);
   if (unknown.length) L.push('', `Unknown fields · ${unknown.map(([f, n]) => `${f} ${n}`).join(' · ')}`);
@@ -185,7 +231,7 @@ export function lessonLines(l: Lesson, now: number): string[] {
   ];
 }
 
-export function brief(root: string, now = Date.now()): string[] {
+export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string[] {
   const cfg = loadConfig(root);
   const brain = loadBrain(root);
   const name = root.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
@@ -198,7 +244,8 @@ export function brief(root: string, now = Date.now()): string[] {
   L.push(`Verify with   ${test || '(unknown: set test_command in .cto.json)'}${test && !cfg.test_command.trim() ? '   (detected; pin it as test_command in .cto.json)' : ''}`);
 
   if (cfg.stage === 'prototype') L.push('Stage         prototype: get the main path running for the user; tests stay light; P2/P3 review findings wait for build, even when listed Ready (see Stage in the cto-jev skill)');
-  L.push(...flowLines(root));
+  L.push(...testsLines(root, cfg.stage === 'prototype', cfg.test_plan, lang));
+  L.push(...flowLines(root, lang));
   const plans = openPlanItems(root);
   if (plans.length) {
     const total = plans.reduce((n, p) => n + p.items.length, 0);

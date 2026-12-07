@@ -140,7 +140,7 @@ cto check                                # preview the commit checks on your cur
 cto log                                  # recent decisions with scores; cto report [n] flags a wrong one
 cto index                                # regenerate docs/cto_jev/INDEX.md (brief does this too)
 cto docs                                 # suggest what to do with old planning markdown, and check docs/cto_jev/ for alignment; changes nothing
-cto tests                                # Jev screens test files against their SPEC and for repeats; changes nothing
+cto tests                                # lists unplanned test files (test_plan on), then Jev screens test files against their SPEC and for repeats; changes nothing
 ```
 
 `setup` appends marked blocks and merges JSON. It never overwrites your existing hooks or settings, and `--uninstall` puts them back exactly as they were. The one exception is the model split in global scope (the default): it is shared by every project, so uninstalling one project keeps the user-level split, the `cto-reviewer` agent and the SessionStart hook. Before removing cto, run `cto models scope local`, which clears them. It never touches your shell rc files.
@@ -223,7 +223,7 @@ docs/cto_jev/
   decisions/NNNN-<slug>.md decision records, append-only; the agent writes one on its own when the architecture changes
   features/<slug>/
     CONCEPT.md             why: purpose, business rules, non-goals
-    SPEC.md                how: ## Interface (what other features may use), ## Constraints, ## Acceptance, ## Internals
+    SPEC.md                how: ## Interface (what other features may use), ## Constraints, ## Acceptance, ## Tests (the test plan), ## Internals
     TASKS.md               the only state: a checklist with ids, dependencies and an acceptance command
     REVIEW.md              what a zero-context reviewer found, and which tasks it became
 ```
@@ -286,6 +286,8 @@ What `cto` adds on top, all without a model call unless noted:
 | An architecture change with no new decision record | `git commit` (Jev) | Warns |
 | INDEX.md older than the TASKS it is built from; an `(after:)` id nobody defines; a SPEC's `## Interface` changed | `git commit` | Warns, naming dependants |
 | Missing feature files, `src/` directories owned by no feature, missing headings | `cto brief`, `cto doctor` | Listed |
+| A new test file (a rename counts at its new path) that no SPEC's `## Tests` plans, with `test_plan` on | `git commit` | Warns: add a plan line first |
+| Test lines against code lines; a prototype whose tests outnumber its code; with `test_plan` on, a feature with open tasks and no `## Tests` | `cto brief` | Listed, `!!` on the second |
 
 ### Sign-off
 
@@ -400,9 +402,10 @@ Defaults: `credential_leak` 0.5, `destructive_command` 0.7, `infinite_loop` 0.6,
 - **`protected_branches`**: for example `["main", "release"]`. Commits on them and pushes that delete or rewrite them are blocked locally, no key needed. Empty by default.
 - **`turn_limits`**: `{ "minutes": 20, "tool_calls": 150, "agents": 4 }` by default; a turn past any one of them gets one reminder to stop and report. `0` turns that limit off; a key you leave out keeps its default.
 - **`stage`**: `"prototype"` or `"build"`; a file without it is `build`, and `cto setup` writes `prototype` for a new project (the flow on and no test file tracked yet). In prototype, `cto brief` shows `Stage prototype` and the flow gets the main path running for you to try first: acceptance is the lightest command that shows a task works (a build, a smoke test) or a `manual` check, no end-to-end harness is built, test-setup trouble waits for build, and the reviewer does not ask for missing tests. Review findings below P1 (except in the review before you sign a CONCEPT) are noted in REVIEW.md under "Left for the user (prototype)" instead of becoming tasks, no cleanup waves run, and the whole test suites run only at release. When you can walk the main path, the run's report asks whether to switch to `build`; switching turns the noted findings that still hold into tasks.
+- **`test_plan`**: `true` turns on test planning; `cto setup` writes it for a new project, and in an existing repo you decide when (the agent then writes a plan for every feature in the same commit). Each feature's SPEC gets a `## Tests` section, one line per test file or folder: `` - `src/cart.test.ts` · unit · the Acceptance scenario or business rule it checks ``. Tasks write only planned tests; a new unplanned test file gets a commit warning, and `cto tests` lists the unplanned ones. In prototype, tests cover business logic only; screens are checked with screenshots until the design settles. At release the test audit offers a deletion list (unplanned tests, prototype screen tests, duplicates), and only what you pick is deleted: the agent writes `Tests deleted with the user's approval (YYYY-MM-DD): <files>` into the feature's REVIEW.md, and `test_tampering` sees that line when it is dated today or up to 7 days back, as context for Jev, which then does not count those whole-file deletions as cheating; the line is not a pass. Deleting a test is never exempt by rule: a test the line does not name is judged as before.
 - **`e2e_folders`**: `true` by default. `false` means you chose to keep e2e tests flat in `e2e/`: `cto brief` stops asking to split them into `e2e/<slug>/`, and every wave runs the whole e2e suite.
 - **Thresholds**: Jev returns a probability from 0 to 1. `code_complexity` is the exception: it is a score from 0 (clean) to 4 (unmaintainable).
-- **Calibration**: on 32 hand-written diffs, every one scoring above 0.8 for `test_tampering` really weakened the tests, and no legitimate change scored above 0.37. The 0.8 default caught 13 of 16 weakening diffs; the misses were subtle ones such as a meaningless float tolerance or a skip hidden behind an env var. Lower it to 0.5 to catch 15 of 16, at a higher risk of blocking honest commits.
+- **Calibration**: on 34 hand-written diffs, every one scoring above 0.8 for `test_tampering` really weakened the tests, and no legitimate change scored above 0.53. The 0.8 default caught 14 of 17 weakening diffs; the misses were subtle ones such as a meaningless float tolerance or a skip hidden behind an env var. A lower threshold catches more of those, at a higher risk of blocking honest commits.
 - `done_unverified` (0.6) and `infinite_loop` (0.6) were calibrated the same way; the cases are in `calibration/`.
 - `architecture_violation` against a SPEC: on 11 hand-written diffs for one feature (three constraints, two non-goals), every violation scored 0.94 or above and every legitimate change 0.30 or below, so the 0.85 default sits in the gap. `architecture_undocumented` shares that default and has no calibration set yet; treat its warnings as hints.
 - **When a call is wrong**: `cto log` lists the last 30 answered questions in this repo with their scores and thresholds. `cto report` (or `cto report <n>`) records that the last (or n-th) one was wrong and writes it, with the exact masked state Jev saw, as a calibration case to `reports/<signal>.jsonl` next to your credentials file. Nothing is sent anywhere; paste the line into `calibration/candidates/` in a PR or an issue and it joins the next measurement. That is how the thresholds get better from real use instead of hand-written diffs.

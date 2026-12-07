@@ -121,3 +121,35 @@ test('flow_interface: warn when a SPEC diff touches the ## Interface section, na
   assert.deepEqual(kinds(`diff --git a/${p} b/${p}\nnew file mode 100644\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1,3 @@\n+## Interface\n+\n+- a\n`), [], 'a new SPEC has no previous Interface');
   assert.match(t('en', 'local_flow_interface', { detail: 'a → b' }), /^\[cto\] a → b: the SPEC's Interface changed/);
 });
+
+test('test_unplanned: a new or renamed test file no SPEC plans warns, only with test_plan on, at most 5 paths', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-'));
+  const dir = join(root, FLOW_DIR, 'features', 'chart');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'SPEC.md'), '# chart SPEC\n\n## Tests\n\n- `src/a.test.ts`\n- `test/chart/`\n- `e2e/login.spec.ts`\n\nAssumed: none\n');
+  const added = (p: string) => `diff --git a/${p} b/${p}\nnew file mode 100644\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1 @@\n+x\n`;
+  const kinds = (d: string, cfgJson?: string) => {
+    if (cfgJson) writeFileSync(join(root, '.cto.json'), cfgJson);
+    return localCommitChecks(d, loadConfig(root), root, 'feature').map((f) => `${f.kind}${f.block ? '!' : ''}:${f.detail}`);
+  };
+  const on = '{"test_plan": true}';
+
+  assert.deepEqual(kinds(added('src/b.test.ts')), [], 'test_plan off (no .cto.json): not checked');
+  assert.deepEqual(kinds(added('src/b.test.ts'), '{"test_plan": false}'), [], 'test_plan false: not checked');
+  assert.deepEqual(kinds(added('src/b.test.ts'), on), ['test_unplanned:src/b.test.ts'], 'a new test file no SPEC plans');
+  const emptyNew = 'diff --git a/src/b.test.ts b/src/b.test.ts\nnew file mode 100644\nindex 0000000..e69de29\n';
+  assert.deepEqual(kinds(emptyNew), ['test_unplanned:src/b.test.ts'], 'an empty new test file has no --- /dev/null line but is still new');
+  assert.deepEqual(kinds(added('src/a.test.ts')), [], 'exact planned path');
+  assert.deepEqual(kinds(added('test/chart/x.test.ts') + added('test/chart/deep/y.test.ts')), [], 'planned folder at any depth');
+  assert.deepEqual(kinds(added('test/setup.ts')), [], 'a helper is not a test file');
+  const modified = 'diff --git a/src/b.test.ts b/src/b.test.ts\n--- a/src/b.test.ts\n+++ b/src/b.test.ts\n@@ -1 +1 @@\n-x\n+y\n';
+  assert.deepEqual(kinds(modified), [], 'an edit to an existing file is not new');
+  const renamed = 'diff --git a/e2e/login.spec.ts b/e2e/auth/login.spec.ts\nsimilarity index 100%\nrename from e2e/login.spec.ts\nrename to e2e/auth/login.spec.ts\n';
+  assert.deepEqual(kinds(renamed), ['test_unplanned:e2e/auth/login.spec.ts'], 'a rename counts as new at its new path');
+  const six = ['src/c1.test.ts', 'src/c2.test.ts', 'src/c3.test.ts', 'src/c4.test.ts', 'src/c5.test.ts', 'src/c6.test.ts'].map(added).join('');
+  assert.equal(kinds(six).length, 5, 'at most 5 paths listed');
+  assert.match(t('en', 'local_test_unplanned', { detail: 'a.test.ts' }), /^\[cto\] a\.test\.ts: a test file no SPEC's ## Tests plans/);
+  assert.match(t('zh-TW', 'local_test_unplanned', { detail: 'a.test.ts' }), /^\[cto\] a\.test\.ts 是測試檔，但沒有任何 SPEC/);
+  writeFileSync(join(dir, 'SPEC.md'), '# chart SPEC\n\n## Tests\n\n- `e2e/`\n\nAssumed: none\n');
+  assert.deepEqual(kinds(renamed), [], 'a plan that lists the folder covers a rename into it');
+});

@@ -54,7 +54,7 @@ async function runHook(name: string): Promise<HookOutput> {
     const { brief } = await import('./brief.js');
     const root = findRoot(cwd);
     // Only Claude Code has a start hook; its JSON carries the brief to Claude and the drift line to the user too.
-    return m[1] === 'claude' ? claudeStart(root, brief(root), lang) : { code: 0, stdout: brief(root).join('\n'), stderr: [] };
+    return m[1] === 'claude' ? claudeStart(root, brief(root, Date.now(), lang), lang) : { code: 0, stdout: brief(root, Date.now(), lang).join('\n'), stderr: [] };
   }
   if (m[2] === 'models') return m[1] === 'claude' ? claudeModels(findRoot(cwd), lang) : { code: 0, stderr: [] };
   if (m[2] === 'agent') return m[1] === 'claude' ? recordReview(input, { root: findRoot(cwd), lang }) : { code: 0, stderr: [] };
@@ -244,7 +244,7 @@ if (args[0] === '--hook' && args[1]) {
     process.exitCode = 1;
   } else {
     const { brief } = await import('./brief.js');
-    console.log(brief(root).join('\n'));
+    console.log(brief(root, Date.now(), lang).join('\n'));
   }
 } else if (args[0] === 'tests') {
   const root = gitRoot(process.cwd());

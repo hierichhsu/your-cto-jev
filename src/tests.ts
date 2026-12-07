@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { evaluate, type EvalCtx } from './api.js';
-import { loadBrain, saveKeeping } from './brain.js';
+import { loadBrain, loadConfig, saveKeeping } from './brain.js';
 import { estimateTokens } from './diff.js';
 import { FLOW_DIR } from './flow.js';
 import type { Lang } from './i18n.js';
@@ -17,6 +17,65 @@ const REPEATS_MIN = 0.6;
 const PART_TOKENS = 7000; // a test file; two of them for a pair
 const SPEC_TOKENS = 12000; // with a test file, inside Jev's 24k chunk
 export const TEST_FILE = /\.(test|spec|cy)\.[cm]?[jt]sx?$/;
+// Test file names outside JS/TS, so a mature Python, Go, Ruby, JVM, .NET or Rust repo is not taken for a new project.
+export const ANY_LANG_TEST = /(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go)|[^/]*_spec\.rb|[^/]*Tests?\.(java|kt|cs)|tests\/[^/]*\.rs)$/;
+const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|py|go|rb|java|kt|cs|rs)$/;
+const NOT_CODE_DIR = /(^|\/)(dist|build|out|vendor|node_modules|coverage|test|tests|e2e|__tests__)\//;
+
+/** A test by name, or a code file under `__tests__/` at any depth (Jest's convention, no `.test.` in the name). */
+export const isTestFile = (path: string) =>
+  TEST_FILE.test(path) || ANY_LANG_TEST.test(path) || (/(^|\/)__tests__\//.test(path) && CODE_FILE.test(path));
+
+/** Code a test count or check looks at: not a test, not built or vendored output, not a helper or fixture folder. */
+export const isCodeFile = (path: string) =>
+  CODE_FILE.test(path) && !isTestFile(path) && !NOT_CODE_DIR.test(path) && !basename(path).includes('.min.');
+
+export interface Plan { feature: string; paths: string[]; hasSection: boolean }
+
+/**
+ * Plan lines of a SPEC's `## Tests`: only lines starting with "- `" count (`Assumed:` and the like do not). A trailing `/`
+ * is a folder; `./` and backslashes are normalised. A glob stays literal, so it matches no file.
+ */
+export function parsePlan(specText: string): { paths: string[]; hasSection: boolean } {
+  const paths: string[] = [];
+  let hasSection = false;
+  let inside = false;
+  for (const line of specText.split('\n')) {
+    if (line.startsWith('## ')) {
+      inside = /^## Tests\b/.test(line);
+      if (inside) hasSection = true;
+      continue;
+    }
+    const m = /^- `([^`]+)`/.exec(line);
+    if (!inside || !m) continue;
+    const p = m[1].replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+    if (p) paths.push(p);
+  }
+  return { paths, hasSection };
+}
+
+/** Every features/<slug>/SPEC.md in the working tree, parsed. */
+export function readPlans(root: string): Plan[] {
+  const dir = join(root, FLOW_DIR, 'features');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => {
+    const { paths, hasSection } = parsePlan(read(root, `${FLOW_DIR}/features/${d.name}/SPEC.md`));
+    return { feature: d.name, paths, hasSection };
+  });
+}
+
+/** Exact and case-sensitive, or under a planned folder at any depth. */
+export function isPlanned(path: string, plans: Plan[]): boolean {
+  return plans.some((p) => p.paths.some((x) => (x.endsWith('/') ? path.startsWith(x) : path === x)));
+}
+
+/** Git-tracked test files that no SPEC's `## Tests` plans. Rules only: no Jev call. */
+export function unplannedTests(root: string): string[] {
+  let files: string[] = [];
+  try { files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0'); } catch { return []; }
+  const plans = readPlans(root);
+  return files.filter((f) => isTestFile(f) && !f.split('/').includes('node_modules') && !isPlanned(f, plans));
+}
 
 const UNTRACED: Record<'untraced', JevQuestion> = {
   untraced: { type: 'noul', instructions: 'Do several tests in this test file check behaviour that no line of this SPEC (Interface, Constraints, Acceptance) asks for?' },
@@ -125,10 +184,18 @@ export function renderTests(r: { flags: TestFlag[]; files: number; pairs: number
   return [head, ...rows];
 }
 
-/** `cto tests`: the screen, then the brain saved with provider cooldowns, as `cto docs` does. */
+function renderUnplanned(files: string[], lang: Lang): string[] {
+  const zh = lang === 'zh-TW';
+  if (!files.length) return [zh ? '[cto] 未規劃的測試檔：無' : '[cto] Unplanned test files: none'];
+  return [zh ? `[cto] 未規劃的測試檔（不在任何 SPEC 的 ## Tests 裡）：${files.length}`
+    : `[cto] Unplanned test files (not in any SPEC's ## Tests): ${files.length}`, ...files.map((f) => `  ${f}`)];
+}
+
+/** `cto tests`: the rule-based unplanned list first (when test_plan is on), then the Jev screen, saved with cooldowns as `cto docs` does. */
 export async function runTests(root: string, lang: Lang): Promise<string[]> {
+  const head = loadConfig(root).test_plan ? renderUnplanned(unplannedTests(root), lang) : [];
   const brain = loadBrain(root);
   const r = await screenTests(root, { brain, lang, timeoutMs: 5000, notices: new Set() });
   saveKeeping(root, brain);
-  return renderTests(r, lang);
+  return [...head, ...renderTests(r, lang)];
 }

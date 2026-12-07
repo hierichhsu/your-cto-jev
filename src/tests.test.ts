@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { loadBrain } from './brain.js';
-import { relatedPairs, renderTests, screenTests, specParts, testFiles } from './tests.js';
+import { isCodeFile, isPlanned, isTestFile, parsePlan, readPlans, relatedPairs, renderTests, runTests, screenTests, specParts, testFiles, unplannedTests, type Plan } from './tests.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
 process.env.GIT_CONFIG_GLOBAL = join(mkdtempSync(join(tmpdir(), 'cto-gitconfig-')), 'gitconfig');
@@ -96,4 +96,74 @@ test('cto tests: a private key cut at the clip point is masked before the cut, s
   await screenTests(root, ctx());
   assert.equal(sent.length, 3, 'two files and one pair');
   for (const s of sent) assert.ok(!s.includes('BEGIN PRIVATE KEY') && !s.includes('secretkeybody'), 'no part of the key');
+});
+
+test('test and code recognizers: __tests__ at any depth, helpers, fixtures and built output are not code', () => {
+  assert.ok(isTestFile('src/a.test.ts'));
+  assert.ok(isTestFile('tests_py/test_x.py'));
+  assert.ok(isTestFile('src/__tests__/deep/util.ts'), '__tests__ at any depth, no .test. needed');
+  assert.ok(!isTestFile('src/__tests__/data.json'), '__tests__ only counts code extensions');
+  assert.ok(!isTestFile('e2e/helpers.ts'));
+  assert.ok(isCodeFile('src/util.ts'));
+  assert.ok(isCodeFile('crates/x/src/lib.rs'));
+  for (const f of ['src/a.test.ts', 'src/__tests__/x.ts', 'dist/x.js', 'packages/web/build/a.js', 'vendor/y.go', 'e2e/helpers.ts', 'test/setup.ts', 'src/app.min.js', 'README.md', 'node_modules/x/index.js'])
+    assert.ok(!isCodeFile(f), f);
+});
+
+test('cto tests: unplanned skips a vendored node_modules test file, as testFiles does', () => {
+  const root = repo({
+    '.cto.json': '{"test_plan": true}',
+    'src/b.test.ts': '', 'node_modules/x/a.test.js': '',
+  });
+  assert.deepEqual(unplannedTests(root), ['src/b.test.ts']);
+});
+
+test('parsePlan: only dash-backtick lines under ## Tests count; folders, ./, backslashes; a glob stays literal', () => {
+  const spec = [
+    '# chart', '## Acceptance', '- `src/ignored.test.ts` · unit · x', '## Tests',
+    '- `src/a.test.ts` · unit · AC1',
+    'Assumed: `src/not-a-plan.test.ts`',
+    '- `./src\\b.test.ts` · unit · rule',
+    '- `test/chart/` · unit · folder',
+    '- `e2e/*.spec.ts` · e2e · glob',
+    '- no backticks here',
+    '## Internals', '- `src/internal.test.ts`',
+  ].join('\n');
+  assert.deepEqual(parsePlan(spec), { paths: ['src/a.test.ts', 'src/b.test.ts', 'test/chart/', 'e2e/*.spec.ts'], hasSection: true });
+  assert.deepEqual(parsePlan('## Tests\n\n## Internals\n'), { paths: [], hasSection: true }, 'a heading alone is a plan');
+  assert.deepEqual(parsePlan('## Acceptance\n- `a.test.ts`\n'), { paths: [], hasSection: false });
+});
+
+test('isPlanned: exact and case-sensitive, folders at any depth, a glob matches no file', () => {
+  const plans: Plan[] = [{ feature: 'chart', paths: ['src/a.test.ts', 'test/chart/', 'e2e/*.spec.ts'], hasSection: true }];
+  assert.ok(isPlanned('src/a.test.ts', plans));
+  assert.ok(!isPlanned('src/A.test.ts', plans));
+  assert.ok(isPlanned('test/chart/x.test.ts', plans));
+  assert.ok(isPlanned('test/chart/deep/y.test.ts', plans));
+  assert.ok(!isPlanned('test/chartx/a.test.ts', plans), 'a folder is a folder, not a name prefix');
+  assert.ok(!isPlanned('src/b.test.ts', plans));
+  assert.ok(!isPlanned('e2e/login.spec.ts', plans));
+});
+
+test('cto tests: unplanned lists git-tracked test files no SPEC plans, printed first and without a Jev key', async () => {
+  const root = repo({
+    '.cto.json': '{"test_plan": true}',
+    'docs/cto_jev/features/chart/SPEC.md': '## Tests\n- `./src/a.test.ts` · unit · AC\n- `test/chart/` · unit · AC\n',
+    'src/a.test.ts': '', 'src/b.test.ts': '', 'test/chart/deep/y.test.ts': '', 'test_x.py': '', 'src/util.ts': '',
+  });
+  assert.deepEqual(readPlans(root).map((p) => [p.feature, p.paths, p.hasSection]), [['chart', ['src/a.test.ts', 'test/chart/'], true]]);
+  assert.deepEqual(unplannedTests(root), ['src/b.test.ts', 'test_x.py']);
+
+  const key = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  try {
+    const out = await runTests(root, 'en');
+    assert.deepEqual(out.slice(0, 3), ["[cto] Unplanned test files (not in any SPEC's ## Tests): 2", '  src/b.test.ts', '  test_x.py']);
+    assert.ok(out.some((l) => l.includes('Test screen')), 'the Jev screen still prints its line');
+    const off = repo({ 'src/b.test.ts': '' });
+    assert.ok(!(await runTests(off, 'en')).some((l) => l.includes('Unplanned')), 'test_plan off: no unplanned list');
+  } finally {
+    if (key !== undefined) process.env.OPENROUTER_API_KEY = key;
+  }
 });

@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { splitFiles } from './diff.js';
 import { danglingAfter, docStatus, duplicateIds, featureIndex, FLOW_DIR, indexStale, loadTasks } from './flow.js';
 import type { CtoConfig } from './brain.js';
+import { isPlanned, isTestFile, readPlans } from './tests.js';
 
 // Checks that need no model: they run first, work without any API key, and cost nothing.
 // Blocking ones end the commit before Jev is asked; warnings are printed next to Jev's.
 
-export type LocalKind = 'protected_branch' | 'conflict_marker' | 'env_file' | 'big_file' | 'lock_drift' | 'flow_signoff' | 'flow_index_stale' | 'flow_dangling_after' | 'flow_duplicate_id' | 'flow_manual_bare' | 'flow_interface';
+export type LocalKind = 'protected_branch' | 'conflict_marker' | 'env_file' | 'big_file' | 'lock_drift' | 'flow_signoff' | 'flow_index_stale' | 'flow_dangling_after' | 'flow_duplicate_id' | 'flow_manual_bare' | 'flow_interface' | 'test_unplanned';
 export interface LocalFinding { kind: LocalKind; block: boolean; detail: string }
 
 const BIG_BYTES = 5 * 1024 * 1024;
@@ -115,6 +116,25 @@ function flowInterface(root: string, rawDiff: string): LocalFinding[] {
   } catch { return []; }
 }
 
+/**
+ * Warning (only with test_plan on): a test file this diff adds, or renames to, that no SPEC's `## Tests` plans. A rename
+ * counts as new at its new path. Plans are read from the working tree (docs/ may be untracked). At most 5 paths.
+ */
+function testUnplanned(root: string, rawDiff: string, cfg: CtoConfig): LocalFinding[] {
+  if (!cfg.test_plan) return [];
+  try {
+    const plans = readPlans(root);
+    const added = splitFiles(rawDiff).map((section) => {
+      const renamed = /^rename to (.+)$/m.exec(section)?.[1];
+      if (renamed) return renamed;
+      return /^new file mode /m.test(section) ? /^diff --git a\/.+? b\/(.+)$/m.exec(section)?.[1] : undefined;
+    });
+    const out: LocalFinding[] = [];
+    for (const p of added.filter((p): p is string => !!p && isTestFile(p) && !isPlanned(p, plans)).slice(0, 5)) out.push({ kind: 'test_unplanned', block: false, detail: p });
+    return out;
+  } catch { return []; }
+}
+
 /** Local findings for a diff about to be committed on `branch`. The raw diff: lock files are part of the question here. */
 export function localCommitChecks(rawDiff: string, cfg: CtoConfig, root: string, branch = currentBranch(root)): LocalFinding[] {
   const out: LocalFinding[] = [];
@@ -135,7 +155,7 @@ export function localCommitChecks(rawDiff: string, cfg: CtoConfig, root: string,
     const depChange = splitFiles(rawDiff).some((s) => pkgs.some((p) => s.includes(` b/${p}\n`)) && DEP_LINE.test(s));
     if (depChange) out.push({ kind: 'lock_drift', block: false, detail: lockInRepo });
   }
-  out.push(...flowSignoff(root, touched), ...flowIndex(root, touched), ...flowInterface(root, rawDiff));
+  out.push(...flowSignoff(root, touched), ...flowIndex(root, touched), ...flowInterface(root, rawDiff), ...testUnplanned(root, rawDiff, cfg));
   return out;
 }
 
