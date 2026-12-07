@@ -286,9 +286,12 @@ export function approvedDeletions(root: string, now: Date): { line: string; path
   return out;
 }
 
+/** The test files the whole diff deletes. A chunk after the first of a split file has no `deleted file mode` line, so this is taken from the full diff. */
+const deletedTests = (files: string[]) => new Set(diffPaths(files.filter((s) => /^deleted file mode /m.test(s) && TESTISH.test(s))));
+
 /** The approval lines that name a test file this chunk deletes. Other lines stay out of its state. */
-function approvalNotes(chunk: string, approved: { line: string; paths: string[] }[]): string[] {
-  const gone = new Set(diffPaths(splitFiles(chunk).filter((s) => /^deleted file mode /m.test(s) && TESTISH.test(s))));
+function approvalNotes(chunk: string, approved: { line: string; paths: string[] }[], deleted: Set<string>): string[] {
+  const gone = new Set(diffPaths(splitFiles(chunk)).filter((p) => deleted.has(p)));
   return approved.filter((a) => a.paths.some((p) => gone.has(p))).map((a) => a.line);
 }
 
@@ -361,9 +364,10 @@ export async function reviewDiff(rawDiff: string, cfg: CtoConfig, brain: Brain, 
   const asked = new Set<Signal>();
   const ctx = { brain, lang, timeoutMs: 5000, notices, now };
   const approved = root ? approvedDeletions(root, new Date((now ?? Date.now)())) : [];
+  const deleted = deletedTests(files);
   // Credential check on every chunk (no sampling); test check on chunks that touch tests; soft signals on the first chunk only. Max 3 in flight.
   const results: EvalResult[] = await pool(chunks, 3, (chunk, i) => {
-    const notes = approvalNotes(chunk, approved);
+    const notes = approvalNotes(chunk, approved, deleted);
     const state = notes.length ? `${chunk}\n${APPROVED_LABEL}\n${notes.join('\n')}\n` : chunk;
     const questions: Record<string, JevQuestion> = {
       credential_leak: Q.credential_leak,

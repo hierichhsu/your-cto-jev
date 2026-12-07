@@ -1908,3 +1908,27 @@ test('test_tampering: a whole test file on a user-approved deletion list dated 0
   assert.ok(!(await tampering('src/pay/c.test.ts')).includes(LINE), 'a test file on no line gets no attachment');
   assert.match(Q.test_tampering.instructions, /lists on the user-approved deletion list is not tampering/);
 });
+
+test('test_tampering: every chunk of an approved deleted test file that splits over the token limit carries its approval line', async () => {
+  const root = flowRepo();
+  writeFileSync(join(root, FLOW_DIR, 'features', 'pay', 'REVIEW.md'), "Tests deleted with the user's approval (2026-12-05): src/pay/big.test.ts\n");
+  process.env.OPENROUTER_API_KEY = 'k';
+  process.env.CTO_PROVIDER = 'openrouter';
+  let sent: any[] = [];
+  globalThis.fetch = (async (_u: string, init: any) => {
+    const body = JSON.parse(init.body);
+    sent.push(body);
+    const a = Object.fromEntries(Object.entries(body.questions).map(([k, q]: [string, any]) => [k, q.type === 'score' ? { type: 'score', score: 0.1 } : noul(0.1)]));
+    return new Response(JSON.stringify(answers(a)));
+  }) as any;
+  // ~300 KB of deleted lines: well over the 24k-token chunk limit, so the file is split.
+  const lines = Array.from({ length: 6000 }, (_, n) => `-test('case ${n}', () => { assert.ok(true); });`).join('\n');
+  const diff = `diff --git a/src/pay/big.test.ts b/src/pay/big.test.ts\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/src/pay/big.test.ts\n+++ /dev/null\n@@ -1,6000 +0,0 @@\n${lines}\n`;
+  const now = new Date(2026, 11, 7, 12).getTime();
+  await reviewDiff(diff, loadConfig(root), loadBrain(root), 'en', () => now, 'commit', root);
+  const states = sent.filter((b) => b.questions.test_tampering).map((b) => b.state as string);
+  assert.ok(states.length >= 2, `the file is split into ${states.length} chunk(s), expected 2+`);
+  for (const state of states) {
+    assert.ok(state.includes("Tests deleted with the user's approval (2026-12-05): src/pay/big.test.ts"), 'a chunk of the approved file carries its line');
+  }
+});

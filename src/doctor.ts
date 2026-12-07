@@ -96,7 +96,7 @@ export async function doctor(cwd: string, lang: Lang, slowMs = AGENT_TIMEOUT_MS)
     const cfg = loadConfig(root);
     L.push(`  -- ${t(lang, cfg.sprint_goal.trim() ? 'doc_goal_set' : 'doc_goal_empty')}`);
     L.push(...conflictLines(root, wired, lang).map((l) => `  ${l}`));
-    const issues = flowIssues(root); // a note, not a problem: the docs are the user's, cto only points at them
+    const issues = flowIssues(root, lang); // a note, not a problem: the docs are the user's, cto only points at them
     if (issues.length) L.push(`  -- ${t(lang, 'doc_flow_issues', { n: issueTotal(issues), first: issues[0] })}`);
 
     const brain = loadBrain(root);

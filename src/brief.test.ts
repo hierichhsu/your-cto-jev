@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig } from './brain.js';
-import { brief, flowIssues } from './brief.js';
+import { brief, flowIssues, lineCount } from './brief.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
 // never read the developer's git config (a global core.hooksPath or commit.gpgsign breaks the temp repos)
@@ -236,6 +236,28 @@ test('brief Tests line: test lines against code lines, one-decimal ratio, !! in 
   const root = repo({ 'src/a.ts': 'x\n' });
   writeFileSync(join(root, 'src/u.test.ts'), 'x\n'.repeat(99));
   assert.match(brief(root).join('\n'), /^Tests  0 \/ 1 lines \(0\.0×\)$/m, 'untracked files are not counted');
+});
+
+test('lineCount: \\n count, plus one when the last line has no \\n; empty is 0; missing file is 0', () => {
+  const count = (body: string) => {
+    const root = repo({ 'f.txt': body });
+    return lineCount(join(root, 'f.txt'));
+  };
+  assert.equal(count(''), 0);
+  assert.equal(count('a'), 1);
+  assert.equal(count('a\n'), 1);
+  assert.equal(count('a\nb'), 2);
+  assert.equal(count('\n'), 1);
+  assert.equal(count('\n\n'), 2);
+  assert.equal(count('a\n\nb\n'), 3);
+  assert.equal(count('x\n'.repeat(500_000) + 'y'), 500_001, 'a multi-megabyte file: the indexOf loop finds every \\n');
+  assert.equal(lineCount(join(tmpdir(), 'cto-no-such-file-' + Date.now())), 0);
+});
+
+test('brief passes lang down: the zh-TW Tests sentence shows only when asked for zh-TW', () => {
+  const root = repo({ '.cto.json': '{"stage":"prototype","test_plan":true}', 'src/x.ts': 'a\n', 'src/x.test.ts': 'a\nb\n' });
+  assert.ok(brief(root, Date.now(), 'zh-TW').includes('  測試比程式碼多，release 時跑測試稽核'));
+  assert.ok(brief(root).includes('  tests outnumber code: the release runs the test audit'));
 });
 
 test('brief Tests line: over 3000 test and code files it counts files and reads none', () => {

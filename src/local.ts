@@ -127,7 +127,7 @@ function testUnplanned(root: string, rawDiff: string, cfg: CtoConfig): LocalFind
     const added = splitFiles(rawDiff).map((section) => {
       const renamed = /^rename to (.+)$/m.exec(section)?.[1];
       if (renamed) return renamed;
-      return /^--- \/dev\/null$/m.test(section) ? /^diff --git a\/.+? b\/(.+)$/m.exec(section)?.[1] : undefined;
+      return /^new file mode /m.test(section) ? /^diff --git a\/.+? b\/(.+)$/m.exec(section)?.[1] : undefined;
     });
     const out: LocalFinding[] = [];
     for (const p of added.filter((p): p is string => !!p && isTestFile(p) && !isPlanned(p, plans)).slice(0, 5)) out.push({ kind: 'test_unplanned', block: false, detail: p });

@@ -74,7 +74,7 @@ export function unplannedTests(root: string): string[] {
   let files: string[] = [];
   try { files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0'); } catch { return []; }
   const plans = readPlans(root);
-  return files.filter((f) => isTestFile(f) && !isPlanned(f, plans));
+  return files.filter((f) => isTestFile(f) && !f.split('/').includes('node_modules') && !isPlanned(f, plans));
 }
 
 const UNTRACED: Record<'untraced', JevQuestion> = {

@@ -137,6 +137,8 @@ test('test_unplanned: a new or renamed test file no SPEC plans warns, only with 
   assert.deepEqual(kinds(added('src/b.test.ts')), [], 'test_plan off (no .cto.json): not checked');
   assert.deepEqual(kinds(added('src/b.test.ts'), '{"test_plan": false}'), [], 'test_plan false: not checked');
   assert.deepEqual(kinds(added('src/b.test.ts'), on), ['test_unplanned:src/b.test.ts'], 'a new test file no SPEC plans');
+  const emptyNew = 'diff --git a/src/b.test.ts b/src/b.test.ts\nnew file mode 100644\nindex 0000000..e69de29\n';
+  assert.deepEqual(kinds(emptyNew), ['test_unplanned:src/b.test.ts'], 'an empty new test file has no --- /dev/null line but is still new');
   assert.deepEqual(kinds(added('src/a.test.ts')), [], 'exact planned path');
   assert.deepEqual(kinds(added('test/chart/x.test.ts') + added('test/chart/deep/y.test.ts')), [], 'planned folder at any depth');
   assert.deepEqual(kinds(added('test/setup.ts')), [], 'a helper is not a test file');
@@ -148,4 +150,6 @@ test('test_unplanned: a new or renamed test file no SPEC plans warns, only with 
   assert.equal(kinds(six).length, 5, 'at most 5 paths listed');
   assert.match(t('en', 'local_test_unplanned', { detail: 'a.test.ts' }), /^\[cto\] a\.test\.ts: a test file no SPEC's ## Tests plans/);
   assert.match(t('zh-TW', 'local_test_unplanned', { detail: 'a.test.ts' }), /^\[cto\] a\.test\.ts 是測試檔，但沒有任何 SPEC/);
+  writeFileSync(join(dir, 'SPEC.md'), '# chart SPEC\n\n## Tests\n\n- `e2e/`\n\nAssumed: none\n');
+  assert.deepEqual(kinds(renamed), [], 'a plan that lists the folder covers a rename into it');
 });

@@ -67,7 +67,7 @@ const HEADINGS: [string, string[]][] = [
 const NOT_CODE = new Set(['node_modules', 'dist', 'build', 'docs', 'test', 'tests', '__tests__', 'coverage']);
 const ISSUE_CAP = 12;
 
-/** Consistency problems in the flow docs, one per line, in English. Empty when the repo does not use the flow or all is well. */
+/** Consistency problems in the flow docs, one per line, in `lang` (English by default; the zh-TW strings are the only localized ones). Empty when the repo does not use the flow or all is well. */
 export function flowIssues(root: string, lang: Lang = 'en'): string[] {
   if (!existsSync(join(root, FLOW_DIR, 'features'))) return [];
   const out: string[] = [];
@@ -148,7 +148,7 @@ export function lineCount(path: string): number {
   try { buf = readFileSync(path); } catch { return 0; }
   if (!buf.length) return 0;
   let n = 0;
-  for (const b of buf) if (b === 0x0a) n++;
+  for (let i = buf.indexOf(0x0a); i !== -1; i = buf.indexOf(0x0a, i + 1)) n++; // indexOf runs in native code; a per-byte loop does not
   return buf[buf.length - 1] === 0x0a ? n : n + 1;
 }
 

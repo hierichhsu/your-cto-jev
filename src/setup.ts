@@ -50,7 +50,6 @@ export function hasEarlyExit(content: string): boolean {
   return /^\s*exit\s+0\b/m.test(removeBlock(content));
 }
 
-
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
 // The scratch repo's answer depends only on the user's lines, so each distinct text is asked once per process.

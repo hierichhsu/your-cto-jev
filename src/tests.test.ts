@@ -110,6 +110,14 @@ test('test and code recognizers: __tests__ at any depth, helpers, fixtures and b
     assert.ok(!isCodeFile(f), f);
 });
 
+test('cto tests: unplanned skips a vendored node_modules test file, as testFiles does', () => {
+  const root = repo({
+    '.cto.json': '{"test_plan": true}',
+    'src/b.test.ts': '', 'node_modules/x/a.test.js': '',
+  });
+  assert.deepEqual(unplannedTests(root), ['src/b.test.ts']);
+});
+
 test('parsePlan: only dash-backtick lines under ## Tests count; folders, ./, backslashes; a glob stays literal', () => {
   const spec = [
     '# chart', '## Acceptance', '- `src/ignored.test.ts` · unit · x', '## Tests',
