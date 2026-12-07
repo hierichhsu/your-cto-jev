@@ -90,5 +90,7 @@ export function shellWrites(command: string): string[] {
       if (t && !t.startsWith('-')) files.add(clean(t)); else unknown = true;
     }
   }
-  return files.size ? [...files] : unknown ? ['?'] : [];
+  // clean() turns a quoted empty target (`> ''`, `tee ""`) into "": it names no file, so it is dropped here, once for every writer.
+  const paths = [...files].filter(Boolean);
+  return paths.length ? paths : unknown ? ['?'] : [];
 }

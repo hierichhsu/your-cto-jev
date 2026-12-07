@@ -255,6 +255,27 @@ if (args[0] === '--hook' && args[1]) {
     const { runTests } = await import('./tests.js');
     console.log((await runTests(root, lang)).join('\n'));
   }
+} else if (args[0] === 'red') {
+  const root = gitRoot(process.cwd());
+  if (!root) {
+    process.stderr.write(t(lang, 'setup_not_git') + '\n');
+    process.exitCode = 1;
+  } else {
+    const { red } = await import('./red.js');
+    // The task id is the first word that is not a flag or the value of --base.
+    const id = args.slice(1).find((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--base');
+    const baseEq = args.find((a) => a.startsWith('--base='));
+    const base = baseEq ? baseEq.slice('--base='.length) : flag('--base');
+    // A --base with no value would otherwise fall back to HEAD without a word.
+    if (args.some((a) => a === '--base' || a.startsWith('--base=')) && (!base || base.startsWith('--'))) {
+      console.log(t(lang, 'red_usage'));
+      process.exitCode = 1;
+    } else {
+      const r = await red(root, id, { base, keep: args.includes('--keep'), lang });
+      console.log(r.lines.join('\n'));
+      process.exitCode = r.code;
+    }
+  }
 } else if (args[0] === 'index' || args[0] === 'docs') {
   const root = gitRoot(process.cwd());
   if (!root) {
