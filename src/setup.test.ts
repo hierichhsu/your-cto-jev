@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
+import type { AgentName } from './agents.js';
 import { DEFAULT_MODELS, credentialsPath, loadConfig, loadPrefs, modelsPrefs, savePrefs, type ModelsPrefs } from './brain.js';
 import { MSG, driftCheck } from './models.js';
 import { AGENT_FILES, FLOW_RULE, FLOW_SKILL_PATH, FLOW_SKILL_TEXT, RULES_BLOCK, SKILL_MARK, rulesBlock, staleGuidance } from './skill.js';
 import { FLOW_SKELETON, appendBlock, applyModelsChange, claudeStart, docsPublisher, isSetUp, modelsChange, modelsCommand, planSetup, prefsSaveError, removeBlock, setup, userModelsHook } from './setup.js';
-import { clearIgnoreCache, ignoredByGit, missingHooks, missingIgnores, wiredAgents } from './setup.js';
+import { clearIgnoreCache, hasEarlyExit, ignoredByGit, missingHooks, missingIgnores, wiredAgents } from './setup.js';
 import { setupUI } from './setupui.js';
 
 // a developer's global core.hooksPath or commit.gpgsign must not reach the temp repos; child git inherits process.env
@@ -960,5 +961,81 @@ test('removing a block: an appended one at the end gives the file back; one afte
   assert.equal(removeBlock(appendBlock(base, 'cto-body\n')), base, 'the newline appendBlock added goes with it');
   const block = '# >>> YOUR CTO JEV START >>>\ncto-body\n# <<< YOUR CTO JEV END <<<\n';
   assert.equal(removeBlock('#!/bin/sh\n' + block + 'npx lint-staged'), '#!/bin/sh\nnpx lint-staged', 'the user\'s newline stays');
+});
+
+test('setup: the block goes in front of a trailing top-level exit 0 and runs; an indented exit 0 does not count; refresh moves a block after it back', () => {
+  const root = repo();
+  const hook = join(root, '.git/hooks/pre-commit');
+  mkdirSync(join(root, '.git/hooks'), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\nif [ -f skip ]; then\n  exit 0\nfi\nexit 0\n');
+  assert.doesNotMatch(setup(root, 'en', { agents: [] }).lines.join('\n'), /before the cto block/, 'a skip guard in an if is no early exit');
+  const placed = readFileSync(hook, 'utf8');
+  assert.ok(placed.endsWith('exit 0\n'), placed);
+  assert.ok(placed.indexOf('YOUR CTO JEV START') > placed.indexOf('  exit 0'), 'after the indented exit, which is conditional');
+  assert.ok(placed.indexOf('YOUR CTO JEV START') < placed.lastIndexOf('exit 0\n'), 'in front of the trailing exit');
+  // the block really runs: a fake cto that fails must fail the hook (a block after exit 0 would let it pass)
+  const bin = mkdtempSync(join(tmpdir(), 'cto-fake-'));
+  writeFileSync(join(bin, 'cto'), '#!/bin/sh\necho ran > ran.txt\nexit 1\n', { mode: 0o755 });
+  const shDir = (process.env.PATH ?? '').split(delimiter).find((d) => existsSync(join(d, 'sh')) || existsSync(join(d, 'sh.exe')));
+  assert.ok(shDir, 'a sh on PATH');
+  const r = spawnSync('sh', [hook], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: [bin, shDir].join(delimiter) } });
+  assert.equal(r.status, 1, r.stderr);
+  assert.ok(existsSync(join(root, 'ran.txt')), 'cto ran');
+  // a block an older setup left after the exit 0 is moved in front of it on refresh; nothing else changes
+  const blockText = placed.slice(placed.indexOf('# >>> YOUR CTO JEV START'), placed.lastIndexOf('exit 0\n'));
+  writeFileSync(hook, '#!/bin/sh\nif [ -f skip ]; then\n  exit 0\nfi\nexit 0\n' + blockText);
+  setup(root, 'en', { agents: [] });
+  assert.equal(readFileSync(hook, 'utf8'), placed);
+});
+
+test('an exit 0 that is not the last line (in an if, a function) leaves the block at the end; a trailing one keeps ignoring what ran before it', () => {
+  const body = 'cto-body\n';
+  const inIf = '#!/bin/sh\nif [ "$SKIP" = 1 ]; then\nexit 0\nfi\nnpx lint-staged\n';
+  assert.ok(appendBlock(inIf, body).startsWith(inIf), 'not inside the if: appended after the last line');
+  const inFn = '#!/bin/sh\nf() {\nexit 0\n}\nnpm test\n';
+  assert.ok(appendBlock(inFn, body).startsWith(inFn));
+  // advisory hook: the author ended with exit 0 to ignore a failing lint; the block must not turn that failure into a block
+  const root = repo();
+  const hook = join(root, '.git/hooks/pre-commit');
+  mkdirSync(join(root, '.git/hooks'), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\nfalse\nexit 0\n');
+  setup(root, 'en', { agents: [] });
+  const bin = mkdtempSync(join(tmpdir(), 'cto-fake-'));
+  writeFileSync(join(bin, 'cto'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const shDir = (process.env.PATH ?? '').split(delimiter).find((d) => existsSync(join(d, 'sh')) || existsSync(join(d, 'sh.exe')));
+  assert.ok(shDir, 'a sh on PATH');
+  const r = spawnSync('sh', [hook], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: [bin, shDir].join(delimiter) } });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('hasEarlyExit judges the block where it is: an old block after a trailing exit 0 is reported, one in front of it is not', () => {
+  const blk = '# >>> YOUR CTO JEV START >>>\ncto-body\n# <<< YOUR CTO JEV END <<<\n';
+  assert.equal(hasEarlyExit('#!/bin/sh\nexit 0\n' + blk), true, 'the state 0.23.0 and before left: doctor must say so');
+  assert.equal(hasEarlyExit('#!/bin/sh\n' + blk + 'exit 0\n'), false);
+  assert.equal(hasEarlyExit('#!/bin/sh\nif x; then\n  exit 1\nfi\n' + blk), false, 'a failed check inside an if is not an early exit');
+  assert.equal(hasEarlyExit('#!/bin/sh\nexit 1\n' + blk), true);
+});
+
+test('setup and refresh leave an agent settings file byte for byte when its content already matches, whatever its formatting', () => {
+  const root = repo();
+  const pairs: [AgentName, string][] = [['claude', '.claude/settings.local.json'], ['codex', '.codex/hooks.json'], ['cursor', '.cursor/hooks.json'], ['gemini', '.gemini/settings.json']];
+  for (const [name, p] of pairs) {
+    const abs = join(root, p);
+    assert.equal(setup(root, 'en', { agents: [name] }).code, 0);
+    // the same content in a tab-indented layout, as a repo's formatter would write it
+    writeFileSync(abs, JSON.stringify(JSON.parse(readFileSync(abs, 'utf8')), null, '\t') + '\n');
+    const tabbed = readFileSync(abs, 'utf8');
+    assert.match(tabbed, /^\t"/m, p);
+    assert.equal(setup(root, 'en', { agents: [name] }).code, 0);
+    assert.equal(readFileSync(abs, 'utf8'), tabbed, `${p}: refresh with matching content does not rewrite it`);
+    // content that differs is still written, in setup's layout, and the hooks come back
+    const json = JSON.parse(tabbed);
+    delete json.hooks;
+    writeFileSync(abs, JSON.stringify(json, null, '\t') + '\n');
+    assert.equal(setup(root, 'en', { agents: [name] }).code, 0);
+    assert.equal(readFileSync(abs, 'utf8'), JSON.stringify(JSON.parse(readFileSync(abs, 'utf8')), null, 2) + '\n', `${p}: rewritten in setup's layout`);
+    assert.match(readFileSync(abs, 'utf8'), /cto --hook /, p);
+  }
+  assert.deepEqual(missingHooks(root), []);
 });
 

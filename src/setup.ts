@@ -40,14 +40,28 @@ export function removeBlock(content: string): string {
     m.includes(ADDED_EOL) && offset + m.length === whole.length ? '' : lead ?? '');
 }
 
+// Only an `exit 0` that is the script's last line: one inside an if, a function or a heredoc is followed by more lines.
+const TRAILING_EXIT0 = /(?:^|\n)exit 0[ \t]*(?:\r?\n\s*)?$/;
+// The hook's author ended with exit 0 to ignore what ran before; `true` keeps that, so KEEP_FAIL in the block sees 0.
+const BEFORE_EXIT0 = 'true # cto: the exit 0 below ends this hook, so the block runs before it';
+
 export function appendBlock(content: string, body: string): string {
   const base = removeBlock(content);
+  const m = TRAILING_EXIT0.exec(base);
+  if (m) {
+    const at = m.index + (m[0].startsWith('\n') ? 1 : 0);
+    return base.slice(0, at) + block(`${BEFORE_EXIT0}\n${body}`) + base.slice(at);
+  }
   return base && !base.endsWith('\n') ? `${base}\n${block(`${ADDED_EOL}\n${body}`)}` : base + block(body);
 }
 
-/** An exit 0 outside our block means an appended block never runs (pre-push, where the block is appended). */
+/**
+ * An exit ahead of the block keeps it from ever running. Only a column-0 exit counts: an indented one sits in an if or a
+ * function (a skip guard, a failed check), and the block still runs on the normal path.
+ */
 export function hasEarlyExit(content: string): boolean {
-  return /^\s*exit\s+0\b/m.test(removeBlock(content));
+  const at = content.indexOf(START);
+  return /^exit\b/m.test(at < 0 ? content : content.slice(0, at));
 }
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -388,8 +402,9 @@ export function setup(cwd: string, lang: Lang, opts: SetupOptions = {}): { code:
     const hookPath = join(dir, name);
     if (existsSync(hookPath)) {
       const c = readFileSync(hookPath, 'utf8');
-      writeFileSync(hookPath, appendBlock(c, body));
-      if (hasEarlyExit(c)) lines.push(t(lang, 'setup_hook_exit', { path: rel(hookPath) }));
+      const next = appendBlock(c, body);
+      writeFileSync(hookPath, next);
+      if (hasEarlyExit(next)) lines.push(t(lang, 'setup_hook_exit', { path: rel(hookPath) }));
     } else {
       mkdirSync(dirname(hookPath), { recursive: true });
       writeFileSync(hookPath, '#!/bin/sh\n' + block(body));
@@ -407,9 +422,13 @@ export function setup(cwd: string, lang: Lang, opts: SetupOptions = {}): { code:
       }
       continue;
     }
+    // Same content: leave the file alone, so its own formatting (tabs, a formatter's layout) is not rewritten on every refresh.
+    const before = JSON.stringify(json);
     installAgent(json, name);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(json, null, 2) + '\n');
+    if (JSON.stringify(json) !== before || !existsSync(path)) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify(json, null, 2) + '\n');
+    }
     lines.push(t(lang, 'setup_agent', { label: agents[name].label, path: rel(path) }));
     const note = agents[name].note;
     if (note) lines.push(t(lang, note));

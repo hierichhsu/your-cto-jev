@@ -7,7 +7,7 @@ import { loadBrain, loadConfig, loadCredentials } from './brain.js';
 import { flowIssues, issueTotal } from './brief.js';
 import { AGENT_TIMEOUT_MS } from './hooks.js';
 import { t, type Lang } from './i18n.js';
-import { GIT_HOOKS, conflictLines, hooksDir, ignoredByGit, missingHooks, wiredAgents } from './setup.js';
+import { GIT_HOOKS, conflictLines, hasEarlyExit, hooksDir, ignoredByGit, missingHooks, wiredAgents } from './setup.js';
 import { guidancePaths, staleGuidance } from './skill.js';
 import { checkUpdate, currentVersion } from './update.js';
 
@@ -77,9 +77,12 @@ export async function doctor(cwd: string, lang: Lang, slowMs = AGENT_TIMEOUT_MS)
       const hook = existsSync(hookPath) ? readFileSync(hookPath, 'utf8').replace(/\r\n/g, '\n') : '';
       if (!hook.includes('YOUR CTO JEV START')) { L.push(`  !! ${t(lang, 'doc_hook_missing', { name })}`); problems.push(t(lang, 'doc_hook_missing', { name })); continue; }
       // An older block (e.g. ≤0.9.8 without the exit-status guard) still has the marker but behaves differently.
-      const current = hook.includes(`# >>> YOUR CTO JEV START >>>\n${body}# <<< YOUR CTO JEV END <<<`);
+      // Body plus END, not START: setup may put one line of its own first (before a trailing exit 0, or after an unended line).
+      const current = hook.includes(`${body}# <<< YOUR CTO JEV END <<<`);
       if (!current) staleHooks.push(`${name} hook`);
       L.push(`  ${current ? 'OK' : '!!'} ${t(lang, current ? 'doc_hook_ok' : 'doc_hook_outdated', { name, path: hookPath })}`);
+      // The block is there but an exit above it means it never runs: the guard is silently off.
+      if (hasEarlyExit(hook)) { L.push(`  !! ${t(lang, 'setup_hook_exit', { path: hookPath })}`); problems.push(t(lang, 'setup_hook_exit', { path: hookPath })); }
     }
 
     const wired = wiredAgents(root);

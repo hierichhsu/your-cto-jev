@@ -281,14 +281,17 @@ test('setup installs idempotently and uninstall restores exactly', () => {
   for (const d of ['.claude', '.cursor', '.gemini', '.codex']) assert.ok(!existsSync(join(fresh, d)), d);
   assert.ok(!existsSync(join(fresh, '.gitignore')));
 
-  // an exit 0 in the user's hook: cto's block is appended after the user's lines, so an exit 0 above it means it never runs,
-  // and that is said for every hook
+  // a trailing exit 0 in the user's hook: cto's block goes in front of it, so it still runs and nothing is said
   const early = tmp();
   initRepo(early);
-  writeFileSync(join(early, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 0\n');
-  assert.match(setup(early, 'en', { agents: [] }).lines.join('\n'), /pre-commit has an exit 0 before the cto block/);
-  writeFileSync(join(early, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n');
-  assert.match(setup(early, 'en', { agents: [] }).lines.join('\n'), /exit 0 before the cto block/);
+  const preCommit = join(early, '.git', 'hooks', 'pre-commit');
+  writeFileSync(preCommit, '#!/bin/sh\nexit 0\n');
+  assert.doesNotMatch(setup(early, 'en', { agents: [] }).lines.join('\n'), /before the cto block/);
+  const placed = readFileSync(preCommit, 'utf8');
+  assert.ok(placed.indexOf('YOUR CTO JEV START') < placed.indexOf('exit 0\n') && placed.endsWith('exit 0\n'), placed);
+  // an exit that comes before the block is still said, for every hook
+  writeFileSync(join(early, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 1\n');
+  assert.match(setup(early, 'en', { agents: [] }).lines.join('\n'), /pre-push has an exit before the cto block/);
 });
 
 test('setup: a failing command after the cto block still blocks the commit', () => {
