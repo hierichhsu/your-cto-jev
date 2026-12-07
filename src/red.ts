@@ -1,0 +1,266 @@
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, posix } from 'node:path';
+import { recordRed } from './brain.js';
+import { loadTasks, type Task } from './flow.js';
+import { t, type Lang } from './i18n.js';
+import { isCodeFile, readPlans, TEST_FILE } from './tests.js';
+import { isManualAccept } from './turn.js';
+
+export interface RedOptions { base?: string; keep?: boolean; lang: Lang; budgetMs?: number }
+export interface RedResult { code: number; lines: string[]; copy?: string }
+
+// The agent's Bash tool stops at 10 minutes; both runs share this budget and the git steps come out of it too.
+const BUDGET_MS = 9 * 60_000;
+const OLD_COPY_MS = 60 * 60_000;
+const MAX_BUFFER = 256 * 1024 * 1024;
+
+const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
+  execFileSync('git', ['--no-optional-locks', ...args], { cwd, env, encoding: 'utf8', maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'] });
+
+/** Repo paths as git prints them, with forward slashes and no leading "./". */
+const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
+const within = (file: string, scope: string) => {
+  const s = norm(scope).replace(/\/$/, '');
+  return file === s || file.startsWith(s + '/');
+};
+/** `src/hooks.ts` and `src/hooks.test.ts`: same folder, same stem. */
+const sameName = (code: string, test: string) =>
+  posix.dirname(code) === posix.dirname(test) && posix.basename(test).replace(TEST_FILE, '') === posix.basename(code).replace(/\.[^.]+$/, '');
+
+/**
+ * Changes from base to the working tree: tracked files (commits after base included, uncommitted changes too), then
+ * untracked files git does not ignore. node_modules is linked into the copies, never copied, so its paths are left out.
+ */
+function changedFiles(root: string, sha: string): string[] {
+  const tracked = git(root, ['diff', '--name-only', '-z', '--no-renames', sha]).split('\0');
+  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0');
+  return [...new Set([...tracked, ...untracked])].filter((f) => f && !f.split('/').includes('node_modules'));
+}
+
+function relatedTests(task: Task, tests: string[], planned: string[]): string[] {
+  const scopes = task.files.map(norm);
+  if (!scopes.length) return tests; // a task without (files:) has no scope to narrow by: every changed test counts
+  const codes = scopes.filter((s) => isCodeFile(s));
+  const plan = planned.map(norm);
+  return tests.filter((f) => scopes.some((s) => within(f, s)) || plan.some((p) => within(f, p)) || codes.some((c) => sameName(c, f)));
+}
+
+/**
+ * node_modules folders (depth 3 or less) that git does not track: the copies link them instead of copying, since
+ * they are big and the acceptance command needs them.
+ */
+function untrackedModules(root: string, tracked: string[]): string[] {
+  const out: string[] = [];
+  const walk = (rel: string, depth: number) => {
+    if (depth >= 3) return;
+    for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+      if (!e.isDirectory() || e.name === '.git') continue;
+      const child = rel ? `${rel}/${e.name}` : e.name;
+      if (e.name !== 'node_modules') walk(child, depth + 1);
+      else if (!tracked.some((f) => f.startsWith(child + '/'))) out.push(child);
+    }
+  };
+  walk('', 0);
+  return out;
+}
+
+/** The copy is built from the index of a temp file, so the project's own index is never written. */
+function checkout(root: string, index: string, work: string, sha: string): void {
+  const env = { ...process.env, GIT_INDEX_FILE: index };
+  git(root, ['read-tree', sha], env);
+  // LFS filters off: the pointer file is written, and git-lfs never fetches into .git/lfs (nothing under .git is written).
+  git(root, ['-c', 'filter.lfs.required=false', '-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', `--work-tree=${work}`, 'checkout-index', '-a'], { ...env, GIT_LFS_SKIP_SMUDGE: '1' });
+}
+
+function linkModules(root: string, copy: string, modules: string[]): void {
+  for (const m of modules) {
+    const dst = join(copy, m);
+    mkdirSync(dirname(dst), { recursive: true });
+    // A junction needs no admin rights on Windows; removeTree unlinks it before anything recursive touches it.
+    symlinkSync(join(root, m), dst, process.platform === 'win32' ? 'junction' : 'dir');
+  }
+}
+
+/** Puts the working-tree version of each file on the copy; a file gone from the working tree is removed from the copy. */
+function overlay(root: string, copy: string, files: string[]): void {
+  for (const f of files) {
+    const src = join(root, f);
+    const dst = join(copy, f);
+    if (!existsSync(src)) { rmSync(dst, { force: true }); continue; }
+    if (statSync(src).isDirectory()) continue; // a submodule path: its content is not in the copy
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(src, dst);
+  }
+}
+
+/** Deletes the test files in the copy that keep() rejects. Links are skipped: they point outside the copy. */
+function pruneTests(dir: string, rel: string, keep: (f: string) => boolean): void {
+  for (const name of readdirSync(join(dir, rel))) {
+    const r = rel ? `${rel}/${name}` : name;
+    const p = join(dir, r);
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) pruneTests(dir, r, keep);
+    else if (TEST_FILE.test(r) && !keep(r)) unlinkSync(p);
+  }
+}
+
+/** Deletes a copy folder. Links are unlinked first, so the recursive delete never walks into a link's target. */
+function removeTree(dir: string): void {
+  const links: string[] = [];
+  const walk = (d: string) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) links.push(p);
+      else if (st.isDirectory()) walk(p);
+    }
+  };
+  try { walk(dir); } catch { return; } // unreadable: a recursive delete could follow a link, so leave it
+  for (const l of links) {
+    try { unlinkSync(l); } catch { try { rmdirSync(l); } catch { /* left for the next run */ } }
+  }
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* left for the next run */ }
+}
+
+/** Copies from earlier runs that died mid-way; a live run is far younger than an hour. */
+function cleanOld(): void {
+  const dir = tmpdir();
+  let names: string[];
+  try { names = readdirSync(dir).filter((n) => n.startsWith('cto-red-')); } catch { return; }
+  for (const n of names) {
+    const p = join(dir, n);
+    try {
+      const st = lstatSync(p);
+      if (st.isDirectory() && Date.now() - st.mtimeMs > OLD_COPY_MS) removeTree(p);
+    } catch { /* gone or in use */ }
+  }
+}
+
+function gitBash(): string | undefined {
+  const pf = process.env.ProgramFiles;
+  const pf86 = process.env['ProgramFiles(x86)'];
+  const local = process.env.LOCALAPPDATA;
+  const candidates = [
+    pf && join(pf, 'Git', 'bin', 'bash.exe'),
+    pf86 && join(pf86, 'Git', 'bin', 'bash.exe'),
+    local && join(local, 'Programs', 'Git', 'bin', 'bash.exe'),
+  ];
+  return candidates.find((c): c is string => !!c && existsSync(c));
+}
+
+/** Git Bash when it is installed (the acceptance commands are written for sh), else cmd.exe on Windows. */
+function shellFor(cmd: string): { file: string; args: string[]; verbatim: boolean } {
+  if (process.platform !== 'win32') return { file: '/bin/sh', args: ['-c', cmd], verbatim: false };
+  const bash = gitBash();
+  if (bash) return { file: bash, args: ['-c', cmd], verbatim: false };
+  return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${cmd}"`], verbatim: true };
+}
+
+function killTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
+  else { try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ } }
+}
+
+/** Exit code of the command, or 'timeout' once the deadline passes (the whole process tree is killed then). */
+function runAccept(cmd: string, cwd: string, deadline: number): Promise<number | 'timeout'> {
+  const sh = shellFor(cmd);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (v: number | 'timeout') => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(v);
+    };
+    // A child test runner that inherits NODE_TEST_CONTEXT reports to the parent runner and exits 0 on failure.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawn(sh.file, sh.args, {
+      cwd, env, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: sh.verbatim,
+      detached: process.platform !== 'win32', // its own process group, so kill(-pid) reaches the whole tree
+    });
+    timer = setTimeout(() => { killTree(child.pid); finish('timeout'); }, Math.max(0, deadline - Date.now()));
+    child.on('error', () => finish(1));
+    child.on('exit', (code) => finish(code ?? 1));
+  });
+}
+
+async function proveIn(root: string, dir: string, task: Task, sha: string, changed: string[], related: string[], budget: number, lang: Lang): Promise<RedResult> {
+  const accept = task.accept ?? '';
+  const control = join(dir, 'control');
+  const copy = join(dir, 'red');
+  const index = join(dir, 'index');
+  const modules = untrackedModules(root, git(root, ['ls-files', '-z']).split('\0'));
+  mkdirSync(control);
+  mkdirSync(copy);
+  checkout(root, index, control, sha);
+  checkout(root, index, copy, sha);
+  linkModules(root, control, modules);
+  linkModules(root, copy, modules);
+  overlay(root, control, changed);
+  // Only the related tests and the files the acceptance command names survive, in both copies: an unrelated test that
+  // fails on the old code would make the red run pass for the wrong reason, and in the control it would cost a whole suite.
+  const keep = (f: string) => related.includes(f) || accept.includes(f);
+  pruneTests(control, '', keep);
+  pruneTests(copy, '', keep);
+  overlay(root, copy, related);
+
+  const id = task.id;
+  const deadline = Date.now() + budget;
+  const timedOut = (): RedResult => ({ code: 1, lines: [t(lang, 'red_timeout', { id, minutes: Math.round(budget / 60_000) })] });
+  // Control first: if the new code fails, a red run proves nothing.
+  const controlExit = await runAccept(accept, control, deadline);
+  if (controlExit === 'timeout') return timedOut();
+  if (controlExit !== 0) return { code: 1, lines: [t(lang, 'red_control_failed', { id, accept })] };
+  const redExit = await runAccept(accept, copy, deadline);
+  if (redExit === 'timeout') return timedOut();
+  if (redExit === 0) return { code: 1, lines: [t(lang, 'red_not_red', { id, accept, files: related.join(', ') })] };
+  recordRed(root, `${task.feature}:${id}`);
+  return { code: 0, lines: [t(lang, 'red_proven', { id })] };
+}
+
+/** `cto red <task id>`: the task's new test must fail on the old code (base) and pass on the new (working tree). */
+export async function red(root: string, id: string | undefined, opts: RedOptions): Promise<RedResult> {
+  const { lang } = opts;
+  const budget = opts.budgetMs ?? BUDGET_MS;
+  const base = opts.base ?? 'HEAD';
+  const say = (key: string, vars: Record<string, string | number> = {}) => t(lang, key, { id: id ?? '', ...vars });
+  if (!id) return { code: 1, lines: [t(lang, 'red_usage')] };
+  cleanOld();
+
+  const task = loadTasks(root).find((x) => x.id === id);
+  if (!task) return { code: 1, lines: [say('red_no_task')] };
+  if (!task.accept || isManualAccept(task.accept)) return { code: 1, lines: [say('red_no_accept')] };
+
+  let sha: string;
+  try { sha = git(root, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]).trim(); } catch {
+    return { code: 1, lines: [say('red_copy_failed', { detail: `--base ${base} is not a commit` })] };
+  }
+
+  const changed = changedFiles(root, sha);
+  const tests = changed.filter((f) => TEST_FILE.test(f));
+  const planned = readPlans(root).find((p) => p.feature === task.feature)?.paths ?? [];
+  const related = relatedTests(task, tests, planned);
+  if (!related.length) {
+    const excluded = tests.length ? tests.join(', ') : 'none';
+    return { code: 1, lines: [say('red_no_tests', { excluded })] };
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'cto-red-'));
+  let out: RedResult;
+  try {
+    out = await proveIn(root, dir, task, sha, changed, related, budget, lang).catch((e: unknown) => ({
+      code: 1,
+      lines: [say('red_copy_failed', { detail: (e as Error)?.message ?? String(e) })],
+    }));
+  } finally {
+    if (opts.keep) rmSync(join(dir, 'index'), { force: true });
+    else removeTree(dir);
+  }
+  return opts.keep ? { ...out, copy: dir, lines: [...out.lines, say('red_kept', { path: dir })] } : out;
+}

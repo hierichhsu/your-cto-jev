@@ -14,6 +14,7 @@ export interface CtoConfig {
   e2e_folders: boolean; // false: the user chose to keep e2e tests flat, so brief stops asking to split them
   stage: 'prototype' | 'build'; // prototype: get the main path running for the user, tests stay light; missing means build
   test_plan: boolean; // true: test files must be planned in a SPEC's `## Tests` (test_unplanned, cto tests' unplanned list)
+  red_first: boolean; // true: a ticked task needs a `cto red` proof (or a `(no-red: reason)`) before the stop check lets it pass
 }
 
 export interface TurnLimits { minutes: number; tool_calls: number; agents: number }
@@ -57,6 +58,8 @@ export interface Brain {
   reviews?: Review[];
   /** Per session: the code hash at each cto-reviewer start not yet used by a finished review (each is used once). */
   review_start?: Record<string, { hash: string; at: number; prompt: string; promptHash?: string }[]>;
+  /** `cto red` proofs: key `<feature>:<task id>`, when the new test failed on the old code and passed on the new. */
+  red?: Record<string, { at: number }>;
 }
 
 export interface Review { at: number; sessionId?: string; diffHash: string; text: string; prompt?: string }
@@ -91,6 +94,7 @@ export const DEFAULT_CONFIG: CtoConfig = {
   e2e_folders: true,
   stage: 'build',
   test_plan: false,
+  red_first: true,
 };
 
 const emptyBrain = (): Brain => ({
@@ -137,6 +141,7 @@ export function loadConfig(root: string): CtoConfig {
     e2e_folders: raw.e2e_folders !== false,
     stage: raw.stage === 'prototype' ? 'prototype' : 'build',
     test_plan: raw.test_plan === true,
+    red_first: raw.red_first !== false,
   };
 }
 
@@ -335,7 +340,18 @@ function takeOver(lock: string, afterRename?: (aside: string) => void): void {
 export function saveKeeping(root: string, brain: Brain): void {
   withBrainLock(root, () => {
     const fresh = loadBrain(root);
-    saveBrain(root, { ...brain, reviews: fresh.reviews, review_start: fresh.review_start });
+    saveBrain(root, { ...brain, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red });
+  });
+}
+
+export const RED_KEPT = 300;
+/** Records a red proof under the lock, on a fresh read: a hook that saved in the meantime keeps its own fields. */
+export function recordRed(root: string, key: string, at = Date.now()): void {
+  withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    const red = { ...brain.red, [key]: { at } };
+    const kept = Object.entries(red).sort((a, b) => b[1].at - a[1].at).slice(0, RED_KEPT);
+    saveBrain(root, { ...brain, red: Object.fromEntries(kept) });
   });
 }
 
