@@ -9,7 +9,7 @@ import type { AgentName } from './agents.js';
 import { DEFAULT_MODELS, credentialsPath, loadConfig, loadPrefs, modelsPrefs, savePrefs, type ModelsPrefs } from './brain.js';
 import { MSG, driftCheck } from './models.js';
 import { AGENT_FILES, FLOW_RULE, FLOW_SKILL_PATH, FLOW_SKILL_TEXT, RULES_BLOCK, SKILL_MARK, rulesBlock, staleGuidance } from './skill.js';
-import { FLOW_SKELETON, appendBlock, applyModelsChange, claudeStart, docsPublisher, isSetUp, modelsChange, modelsCommand, planSetup, prefsSaveError, removeBlock, setup, userModelsHook } from './setup.js';
+import { FLOW_SKELETON, appendBlock, applyModelsChange, claudeStart, hookBlock, docsPublisher, isSetUp, modelsChange, modelsCommand, planSetup, prefsSaveError, removeBlock, setup, userModelsHook } from './setup.js';
 import { clearIgnoreCache, hasEarlyExit, ignoredByGit, missingHooks, missingIgnores, wiredAgents } from './setup.js';
 import { setupUI } from './setupui.js';
 
@@ -963,6 +963,15 @@ test('removing a block: an appended one at the end gives the file back; one afte
   assert.equal(removeBlock('#!/bin/sh\n' + block + 'npx lint-staged'), '#!/bin/sh\nnpx lint-staged', 'the user\'s newline stays');
 });
 
+/** Runs a hook with a fake `cto` (the given script) first on PATH, and the system `sh` for everything else. */
+function runHook(root: string, hook: string, ctoScript: string) {
+  const bin = mkdtempSync(join(tmpdir(), 'cto-fake-'));
+  writeFileSync(join(bin, 'cto'), ctoScript, { mode: 0o755 });
+  const shDir = (process.env.PATH ?? '').split(delimiter).find((d) => existsSync(join(d, 'sh')) || existsSync(join(d, 'sh.exe')));
+  assert.ok(shDir, 'a sh on PATH');
+  return spawnSync('sh', [hook], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: [bin, shDir].join(delimiter) } });
+}
+
 test('setup: the block goes in front of a trailing top-level exit 0 and runs; an indented exit 0 does not count; refresh moves a block after it back', () => {
   const root = repo();
   const hook = join(root, '.git/hooks/pre-commit');
@@ -974,11 +983,7 @@ test('setup: the block goes in front of a trailing top-level exit 0 and runs; an
   assert.ok(placed.indexOf('YOUR CTO JEV START') > placed.indexOf('  exit 0'), 'after the indented exit, which is conditional');
   assert.ok(placed.indexOf('YOUR CTO JEV START') < placed.lastIndexOf('exit 0\n'), 'in front of the trailing exit');
   // the block really runs: a fake cto that fails must fail the hook (a block after exit 0 would let it pass)
-  const bin = mkdtempSync(join(tmpdir(), 'cto-fake-'));
-  writeFileSync(join(bin, 'cto'), '#!/bin/sh\necho ran > ran.txt\nexit 1\n', { mode: 0o755 });
-  const shDir = (process.env.PATH ?? '').split(delimiter).find((d) => existsSync(join(d, 'sh')) || existsSync(join(d, 'sh.exe')));
-  assert.ok(shDir, 'a sh on PATH');
-  const r = spawnSync('sh', [hook], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: [bin, shDir].join(delimiter) } });
+  const r = runHook(root, hook, '#!/bin/sh\necho ran > ran.txt\nexit 1\n');
   assert.equal(r.status, 1, r.stderr);
   assert.ok(existsSync(join(root, 'ran.txt')), 'cto ran');
   // a block an older setup left after the exit 0 is moved in front of it on refresh; nothing else changes
@@ -986,34 +991,65 @@ test('setup: the block goes in front of a trailing top-level exit 0 and runs; an
   writeFileSync(hook, '#!/bin/sh\nif [ -f skip ]; then\n  exit 0\nfi\nexit 0\n' + blockText);
   setup(root, 'en', { agents: [] });
   assert.equal(readFileSync(hook, 'utf8'), placed);
+  // a top-level exit that is not the last line still comes before the block, and setup says so for that hook
+  writeFileSync(join(root, '.git/hooks/pre-push'), '#!/bin/sh\nexit 1\n');
+  assert.match(setup(root, 'en', { agents: [] }).lines.join('\n'), /pre-push has an exit before the cto block/);
 });
 
-test('an exit 0 that is not the last line (in an if, a function) leaves the block at the end; a trailing one keeps ignoring what ran before it', () => {
+test('an exit 0 that is not the last line (in an if, a function, after a `\` line) leaves the block at the end; .gitignore never gets the hook line; a trailing exit 0 keeps ignoring what ran before it', () => {
   const body = 'cto-body\n';
   const inIf = '#!/bin/sh\nif [ "$SKIP" = 1 ]; then\nexit 0\nfi\nnpx lint-staged\n';
-  assert.ok(appendBlock(inIf, body).startsWith(inIf), 'not inside the if: appended after the last line');
+  assert.ok(hookBlock(inIf, body).startsWith(inIf), 'not inside the if: appended after the last line');
   const inFn = '#!/bin/sh\nf() {\nexit 0\n}\nnpm test\n';
-  assert.ok(appendBlock(inFn, body).startsWith(inFn));
+  assert.ok(hookBlock(inFn, body).startsWith(inFn));
+  const continued = '#!/bin/sh\nnpx lint \\\nexit 0\n';
+  assert.ok(hookBlock(continued, body).startsWith(continued), 'exit 0 is the arguments of the continued command');
+  const ignore = 'node_modules\nexit 0\n';
+  assert.ok(appendBlock(ignore, body).startsWith(ignore), '.gitignore: a line `exit 0` is a pattern, the block goes at the end');
   // advisory hook: the author ended with exit 0 to ignore a failing lint; the block must not turn that failure into a block
   const root = repo();
   const hook = join(root, '.git/hooks/pre-commit');
   mkdirSync(join(root, '.git/hooks'), { recursive: true });
   writeFileSync(hook, '#!/bin/sh\nfalse\nexit 0\n');
   setup(root, 'en', { agents: [] });
-  const bin = mkdtempSync(join(tmpdir(), 'cto-fake-'));
-  writeFileSync(join(bin, 'cto'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const shDir = (process.env.PATH ?? '').split(delimiter).find((d) => existsSync(join(d, 'sh')) || existsSync(join(d, 'sh.exe')));
-  assert.ok(shDir, 'a sh on PATH');
-  const r = spawnSync('sh', [hook], { cwd: root, encoding: 'utf8', env: { ...process.env, PATH: [bin, shDir].join(delimiter) } });
+  const r = runHook(root, hook, '#!/bin/sh\nexit 0\n');
   assert.equal(r.status, 0, r.stderr);
 });
 
-test('hasEarlyExit judges the block where it is: an old block after a trailing exit 0 is reported, one in front of it is not', () => {
+test('hasEarlyExit: a top-level exit before the block, at any indent, is reported; one inside if, case, loop, function or heredoc, or after && / ||, is not', () => {
   const blk = '# >>> YOUR CTO JEV START >>>\ncto-body\n# <<< YOUR CTO JEV END <<<\n';
+  const early = (s: string) => hasEarlyExit('#!/bin/sh\n' + s + blk);
   assert.equal(hasEarlyExit('#!/bin/sh\nexit 0\n' + blk), true, 'the state 0.23.0 and before left: doctor must say so');
   assert.equal(hasEarlyExit('#!/bin/sh\n' + blk + 'exit 0\n'), false);
-  assert.equal(hasEarlyExit('#!/bin/sh\nif x; then\n  exit 1\nfi\n' + blk), false, 'a failed check inside an if is not an early exit');
-  assert.equal(hasEarlyExit('#!/bin/sh\nexit 1\n' + blk), true);
+  assert.equal(early('exit 1\n'), true);
+  assert.equal(early('  exit 0\n'), true, 'indented but top level');
+  assert.equal(early('a; exit 0\n'), true);
+  assert.equal(early('if x; then\n  exit 1\nfi\n'), false, 'a failed check inside an if');
+  assert.equal(early('if [ "$SKIP" = 1 ]; then\nexit 0\nfi\n'), false, 'an unindented skip guard');
+  assert.equal(early('if x; then exit 0; fi\n'), false, 'one-line if');
+  assert.equal(early('case "$1" in\n  x) exit 0 ;;\nesac\n'), false);
+  assert.equal(early('for f in a b; do\nexit 1\ndone\n'), false);
+  assert.equal(early('f() {\nexit 0\n}\n'), false);
+  assert.equal(early('cat <<EOF\nexit 0\nEOF\n'), false, 'heredoc text');
+  assert.equal(early('npm test || exit 1\n'), false);
+  assert.equal(early('[ -f x ] && exit 0\n'), false);
+  assert.equal(early('# exit 0 is not used here\n'), false, 'a comment');
+  assert.equal(early('git diff --name-only | while read f; do\n  [ -s "$f" ] || exit 1\ndone\n'), false, 'a loop after a pipe');
+  assert.equal(early('git diff | grep -q x && exit 1\n'), false);
+  assert.equal(early('function skip {\nexit 0\n}\n'), false, 'bash function without ()');
+  assert.equal(early('function skip\n{\nexit 0\n}\n'), false);
+  assert.equal(early('f()\n{\nexit 0\n}\n'), false);
+  assert.equal(early('grep -q x <<<foo\nexit 1\n'), true, 'a here-string is not a heredoc');
+  assert.equal(early('{ echo skipped; exit 0; }\n'), true, 'a plain brace group runs unconditionally');
+  assert.equal(early('[ -n "$SKIP" ] && {\n  exit 0\n}\n'), false, 'a group after && is a skip guard');
+  assert.equal(early('if x; then\n  [ -n "$S" ] && {\n    echo s\n  }\n  exit 1\nfi\n'), false, 'that group\'s } does not close the if');
+  assert.equal(early('( cd sub; exit 1 )\n'), false, 'a subshell exit ends only the subshell');
+  assert.equal(early('(\n  exit 1\n)\nexit 0\n'), true, 'after the subshell closes, a top-level exit counts');
+  assert.equal(early('f()\necho x\n{ echo; exit 0; }\n'), true, 'a name() line not followed by { does not make the next group a function');
+  assert.equal(early('npm test ||\n  exit 1\n'), false, '|| at the end of the line before');
+  assert.equal(early('[ -n "$SKIP" ] &&\n  exit 0\necho done\n'), false);
+  assert.equal(early('case "$1" in\n  (x) exit 0 ;;\nesac\nexit 1\n'), true, 'a (x) case arm opens nothing; the exit after esac counts');
+  assert.equal(early('hook.skip() {\nexit 0\n}\n'), false, 'a function name with a dot');
 });
 
 test('setup and refresh leave an agent settings file byte for byte when its content already matches, whatever its formatting', () => {

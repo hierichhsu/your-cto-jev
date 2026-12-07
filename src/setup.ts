@@ -40,28 +40,80 @@ export function removeBlock(content: string): string {
     m.includes(ADDED_EOL) && offset + m.length === whole.length ? '' : lead ?? '');
 }
 
+export function appendBlock(content: string, body: string): string {
+  const base = removeBlock(content);
+  return base && !base.endsWith('\n') ? `${base}\n${block(`${ADDED_EOL}\n${body}`)}` : base + block(body);
+}
+
 // Only an `exit 0` that is the script's last line: one inside an if, a function or a heredoc is followed by more lines.
 const TRAILING_EXIT0 = /(?:^|\n)exit 0[ \t]*(?:\r?\n\s*)?$/;
 // The hook's author ended with exit 0 to ignore what ran before; `true` keeps that, so KEEP_FAIL in the block sees 0.
 const BEFORE_EXIT0 = 'true # cto: the exit 0 below ends this hook, so the block runs before it';
 
-export function appendBlock(content: string, body: string): string {
+/** A git hook's block: in front of a trailing top-level `exit 0` (which would end the hook first), else appended. */
+export function hookBlock(content: string, body: string): string {
   const base = removeBlock(content);
   const m = TRAILING_EXIT0.exec(base);
-  if (m) {
-    const at = m.index + (m[0].startsWith('\n') ? 1 : 0);
-    return base.slice(0, at) + block(`${BEFORE_EXIT0}\n${body}`) + base.slice(at);
-  }
-  return base && !base.endsWith('\n') ? `${base}\n${block(`${ADDED_EOL}\n${body}`)}` : base + block(body);
+  const at = m ? m.index + (m[0].startsWith('\n') ? 1 : 0) : -1;
+  // A line before ending in `\` makes the exit 0 that command's arguments, not the hook's end.
+  if (at < 0 || /\\\r?\n$/.test(base.slice(0, at))) return appendBlock(base, body);
+  return base.slice(0, at) + block(`${BEFORE_EXIT0}\n${body}`) + base.slice(at);
+}
+
+/** The block as this version writes it, with the one line setup may put first (before a trailing exit 0, after an unended line). */
+export function blockIsCurrent(hook: string, body: string): boolean {
+  return ['', `${BEFORE_EXIT0}\n`, `${ADDED_EOL}\n`].some((first) => hook.includes(`${START}\n${first}${body}${END}`));
 }
 
 /**
- * An exit ahead of the block keeps it from ever running. Only a column-0 exit counts: an indented one sits in an if or a
- * function (a skip guard, a failed check), and the block still runs on the normal path.
+ * An exit at the top level ahead of the block keeps it from ever running; so does one in a plain `{ …; }` group. Inside an
+ * if, case, loop, function, heredoc or a pipeline's subshell, or after `&&` / `||`, an exit is conditional (a skip guard, a
+ * failed check), and the block still runs on the normal path.
+ * shortcut: quotes, `$( … )` and `#` inside strings are not parsed; a keyword in a quoted string, or a `$( … )` line inside a
+ * multi-line subshell, can shift the nesting. Upgrade to a
+ * real shell parser if a hook in the wild trips it.
  */
 export function hasEarlyExit(content: string): boolean {
   const at = content.indexOf(START);
-  return /^exit\b/m.test(at < 0 ? content : content.slice(0, at));
+  // A function body counts as cond: it runs only when called. 'case' is cond too; its arms may open with `(`.
+  const open: ('cond' | 'case' | 'group' | 'sub')[] = [];
+  let fnNext = false; // `name()` on its own line: the `{` on the next line opens a function body
+  let continued = false; // the line before ended in && / || / | / \, so this line is part of that command
+  let heredoc: { tag: string; strip: boolean } | undefined;
+  for (const raw of (at < 0 ? content : content.slice(0, at)).split(/\r?\n/)) {
+    if (heredoc) {
+      if ((heredoc.strip ? raw.replace(/^\t+/, '') : raw) === heredoc.tag) heredoc = undefined;
+      continue;
+    }
+    const line = raw.replace(/(^|\s)#.*$/, '');
+    const doc = /(?<!<)<<(?!<)(-?)\s*['"]?([A-Za-z_]\w*)/.exec(line); // not `<<<`, a here-string
+    if (doc) heredoc = { tag: doc[2], strip: doc[1] === '-' };
+    const after = continued;
+    if (line.trim()) continued = /(?:&&|\|\|?|\\)\s*$/.test(line);
+    for (const [p, part] of line.split(';').entries()) {
+      // After && or ||, a `{ … }` or `( … )` runs only on that branch: it opens a conditional level.
+      for (const [b, branch] of part.split(/&&|\|\|/).entries()) {
+        const branched = b > 0 || (p === 0 && after);
+        const pipe = branch.split('|');
+        for (const seg of pipe) {
+          const cmd = seg.trim().replace(/^(?:(?:then|do|else|elif)\s+)+/, '');
+          const word = cmd.split(/\s+/)[0];
+          if (!cmd) continue;
+          const wasFn = fnNext;
+          fnNext = false;
+          if (word === 'case') open.push('case');
+          else if (/^(?:if|for|while|until)$/.test(word) || /^(?:function\s+)?[\w.:-]+\s*(?:\(\))?\s*\{/.test(cmd) && /\(\)|^function\s/.test(cmd)) open.push('cond');
+          else if (/^(?:function\s+[\w.:-]+(?:\s*\(\))?|[\w.:-]+\s*\(\))$/.test(cmd)) fnNext = true;
+          else if (cmd[0] === '(' && !(open.at(-1) === 'case' && /^\([^()]*\)/.test(cmd))) open.push('sub'); // a subshell's exit ends only it
+          else if (cmd[0] === '{') open.push(wasFn || branched ? 'cond' : 'group');
+          else if (/^(?:fi|esac|done|\})$/.test(word)) open.pop();
+          else if (!branched && word === 'exit' && pipe.length === 1 && open.every((o) => o === 'group')) return true;
+          if (open.at(-1) === 'sub' && /\)$/.test(cmd)) open.pop(); // `( … )` closed on this segment
+        }
+      }
+    }
+  }
+  return false;
 }
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -266,7 +318,7 @@ export function planSetup(root: string, chosenAgents: AgentName[], flow: boolean
   for (const [name, body] of GIT_HOOKS) {
     const p = join(dir, name);
     const c = existsSync(p) ? readFileSync(p, 'utf8') : '';
-    if (!c || appendBlock(c, body) !== c) at(join(relative(real(root), real(dir)), name).replace(/\\/g, '/'), 'write', p);
+    if (!c || hookBlock(c, body) !== c) at(join(relative(real(root), real(dir)), name).replace(/\\/g, '/'), 'write', p);
   }
   for (const name of agentNames) {
     const p = agents[name].settings;
@@ -397,12 +449,12 @@ export function setup(cwd: string, lang: Lang, opts: SetupOptions = {}): { code:
     return { code: 0, lines };
   }
 
-  // 1. git hooks: cover every agent and humans alike. Our marked block is appended after the user's commands; their content is kept.
+  // 1. git hooks: cover every agent and humans alike. Our marked block goes after the user's commands (before a trailing exit 0); their content is kept.
   for (const [name, body] of GIT_HOOKS) {
     const hookPath = join(dir, name);
     if (existsSync(hookPath)) {
       const c = readFileSync(hookPath, 'utf8');
-      const next = appendBlock(c, body);
+      const next = hookBlock(c, body);
       writeFileSync(hookPath, next);
       if (hasEarlyExit(next)) lines.push(t(lang, 'setup_hook_exit', { path: rel(hookPath) }));
     } else {
