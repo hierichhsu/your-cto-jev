@@ -280,13 +280,16 @@ test('rerunAcceptance: a test_command with && matches itself, and a suite run wi
 
 test('rerunAcceptance: in prototype e2e acceptance commands are left out, in build they are listed', () => {
   const tasks = item('P-1', 'src/a.ts', 'npx playwright test e2e/chat/') + item('P-2', 'src/a.ts', 'node scripts/smoke.mjs')
-    + item('P-3', 'src/a.ts', 'node --test tests/e2e/flow.mjs') + item('P-4', 'src/a.ts', 'npx cypress run');
-  const root = gitRepo({ '.cto.json': '{"stage": "prototype"}', [TASKS_PATH]: tasks, 'src/a.ts': 'v1', 'scripts/smoke.mjs': '' });
+    + item('P-3', 'src/a.ts', 'node --test tests/e2e/flow.mjs') + item('P-4', 'src/a.ts', 'npx cypress run')
+    + item('P-5', 'src/a.ts', 'node scripts/run.mjs --dir=e2e/chat') + item('P-6', 'src/a.ts', 'node tests\\e2e\\x.mjs')
+    + item('P-7', 'src/a.ts', 'cd e2e && npm test') + item('P-8', 'src/a.ts', 'node scripts/e2e.mjs')
+    + item('P-9', 'src/a.ts', 'npm run test:e2e');
+  const root = gitRepo({ '.cto.json': '{"stage": "prototype"}', [TASKS_PATH]: tasks, 'src/a.ts': 'v1', 'scripts/smoke.mjs': '', 'scripts/e2e.mjs': '' });
   git(root, 'tag', 'v1.0.0');
   commit(root, { 'src/a.ts': 'v2' }, 'change a');
-  assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((r) => r.id), ['P-2'], 'prototype: only the smoke command');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((r) => r.id), ['P-2', 'P-8'], 'prototype: only the smoke commands; a file named e2e.mjs is not the e2e folder');
   commit(root, { '.cto.json': '{"stage": "build"}' }, 'switch to build');
-  assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((r) => r.id), ['P-1', 'P-2', 'P-3', 'P-4'], 'build: every command');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)).map((r) => r.id), ['P-1', 'P-2', 'P-3', 'P-4', 'P-5', 'P-6', 'P-7', 'P-8', 'P-9'], 'build: every command');
 });
 
 test('rerunAcceptance: with no tag the merge-base with main is the release, so a change made on main before the branch point is not listed', () => {

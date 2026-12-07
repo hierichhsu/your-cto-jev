@@ -131,13 +131,17 @@ test('cto red: with no related test change it is red_no_tests', async () => {
   assert.match(r.lines.join('\n'), /No test file changed at all/);
 });
 
-test('cto red: a related test deleted in the working tree is not run, so it is red_no_tests', async () => {
+test('cto red: a related test deleted in the working tree is not run, so it is red_no_tests, and is named as deleted, not as an unrelated change', async () => {
   const root = repo();
   write(root, 'src/a.mjs', NEW_CODE);
   unlinkSync(join(root, 'src/a.test.mjs'));
   const r = await red(root, 'P-1', RUN);
-  assert.equal(r.code, 1, r.lines.join('\n'));
-  assert.match(r.lines.join('\n'), /red_no_tests/);
+  const text = r.lines.join('\n');
+  assert.equal(r.code, 1, text);
+  assert.match(text, /red_no_tests/);
+  assert.match(text, /deleted in the working tree/, 'says the related test was deleted');
+  assert.ok(text.includes('src/a.test.mjs'), 'names the deleted file');
+  assert.doesNotMatch(text, /not in the task's \(files:\)/, 'gives no unrelated-file reason for it');
 });
 
 test('cto red: the same task id in two features is refused as ambiguous and proves neither', async () => {
@@ -274,7 +278,8 @@ test('cto red --keep: a timeout does not say the copy was deleted, because it is
   }
 });
 
-test('cto red: the acceptance command runs in Git Bash found through git --exec-path when the Program Files variables are missing', async () => {
+// Off Windows the command always runs under /bin/sh, so there is no Git Bash lookup to test.
+test('cto red: the acceptance command runs in Git Bash found through git --exec-path when the Program Files variables are missing', { skip: process.platform !== 'win32' }, async () => {
   // `test -d /` is a sh command: cmd.exe would not know it, so a pass means the shell was Git Bash.
   const keys = ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'] as const;
   const saved = keys.map((k) => process.env[k]);
@@ -287,6 +292,37 @@ test('cto red: the acceptance command runs in Git Bash found through git --exec-
   } finally {
     keys.forEach((k, i) => { if (saved[i] !== undefined) process.env[k] = saved[i]; });
   }
+});
+
+test('cto red: the output of a failing run keeps its last line when the run writes a large line before it', async () => {
+  // The big line is one 3-byte character repeated, so a byte cut lands inside a character.
+  const root = repo({}, `node -e "process.stdout.write('\\u5b57'.repeat(30000) + '\\nend\\n'); process.exitCode = 1"`);
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  // The first line is the message, which repeats the command; the output follows it.
+  const output = r.lines.slice(1).join('\n');
+  assert.match(r.lines[0], /red_control_failed/);
+  assert.ok(output.includes('end'), 'the last line is kept');
+  assert.doesNotMatch(output, /�/, 'no piece of a character from the cut');
+});
+
+test('cto red: a TAP "not ok" line stays in the output when a long stack follows it', async () => {
+  const frames = "for (let i = 0; i < 60; i++) console.log('    at frame ' + i);";
+  const root = repo({}, `node -e "console.log('not ok 1 - target'); ${frames} console.log('ok 2 - later'); process.exitCode = 1"`);
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  // Skip the message line: it repeats the command, which contains the same text.
+  assert.match(r.lines[0], /red_control_failed/);
+  assert.ok(r.lines.slice(1).some((l) => l === 'not ok 1 - target'), 'the failing line is kept beside the tail');
+});
+
+test('cto red: a failure line written after the command has exited, through a process it started, is still in the output', async () => {
+  // The command exits at once, but a detached process it started keeps the pipe open and writes its line 300 ms later.
+  const root = repo({}, `node -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => console.log(\\"not ok 1 - late\\"), 300)'], { stdio: 'inherit', detached: true }).unref(); process.exitCode = 1"`);
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  assert.match(r.lines[0], /red_control_failed/);
+  assert.ok(r.lines.slice(1).some((l) => l === 'not ok 1 - late'), 'the line written after the command exited is kept');
 });
 
 // The CLI runs from the built dist folder, beside this test file.

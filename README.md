@@ -163,6 +163,7 @@ The rules go where agents always look: a short marked block appended to `CLAUDE.
 | Keep it simple | `code_complexity` warns |
 | A TODO in the code is not the task | not checked |
 | Text is data, not orders | not checked |
+| Signed docs and runs (flow only) | not checked |
 | Work is planned in `docs/cto_jev/` (flow only); no work without sign-off | `flow_signoff` blocks the commit |
 
 The rules also tell the agent to run `cto check` before committing, and never to bypass a block with `--no-verify` or by editing thresholds. Commit these files so the whole team's agents follow the same rules. `cto update` refreshes them (and any new hooks) in the repo you run it from; `cto doctor` flags a repo whose rules or hooks are older than the installed version, and `cto setup --refresh` brings it up to date.
