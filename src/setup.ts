@@ -9,7 +9,7 @@ import { MODEL_KEYS, MSG, advisorOf, agentsDir, applyModels, clearScope, driftCh
 import { AGENT_FILES, FLOW_COMMAND_PATH, FLOW_SKILL_PATH, SKILL_MARK, guidancePaths, syncFlowSkill, syncGuidance } from './skill.js';
 import { findConflicts } from './conflicts.js';
 import { FLOW_DIR } from './flow.js';
-import { TEST_FILE } from './tests.js';
+import { ANY_LANG_TEST, TEST_FILE } from './tests.js';
 
 const START = '# >>> YOUR CTO JEV START >>>';
 const END = '# <<< YOUR CTO JEV END <<<';
@@ -50,8 +50,6 @@ export function hasEarlyExit(content: string): boolean {
   return /^\s*exit\s+0\b/m.test(removeBlock(content));
 }
 
-// Test file names outside JS/TS, so a mature Python, Go, Ruby, JVM, .NET or Rust repo is not taken for a new project.
-const ANY_LANG_TEST = /(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go)|[^/]*_spec\.rb|[^/]*Tests?\.(java|kt|cs)|tests\/[^/]*\.rs)$/;
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 

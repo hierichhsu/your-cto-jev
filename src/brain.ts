@@ -13,6 +13,7 @@ export interface CtoConfig {
   turn_limits: TurnLimits; // a turn past any of these gets one reminder to stop and report; 0 turns a limit off
   e2e_folders: boolean; // false: the user chose to keep e2e tests flat, so brief stops asking to split them
   stage: 'prototype' | 'build'; // prototype: get the main path running for the user, tests stay light; missing means build
+  test_plan: boolean; // true: test files must be planned in a SPEC's `## Tests` (test_unplanned, cto tests' unplanned list)
 }
 
 export interface TurnLimits { minutes: number; tool_calls: number; agents: number }
@@ -89,6 +90,7 @@ export const DEFAULT_CONFIG: CtoConfig = {
   turn_limits: { minutes: 20, tool_calls: 150, agents: 4 },
   e2e_folders: true,
   stage: 'build',
+  test_plan: false,
 };
 
 const emptyBrain = (): Brain => ({
@@ -134,6 +136,7 @@ export function loadConfig(root: string): CtoConfig {
     turn_limits: turnLimits(raw.turn_limits),
     e2e_folders: raw.e2e_folders !== false,
     stage: raw.stage === 'prototype' ? 'prototype' : 'build',
+    test_plan: raw.test_plan === true,
   };
 }
 
