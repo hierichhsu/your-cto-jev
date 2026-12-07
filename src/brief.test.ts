@@ -240,8 +240,9 @@ test('brief Tests line: test lines against code lines, one-decimal ratio, !! in 
 
 test('lineCount: \\n count, plus one when the last line has no \\n; empty is 0; missing file is 0', () => {
   const count = (body: string) => {
-    const root = repo({ 'f.txt': body });
-    return lineCount(join(root, 'f.txt'));
+    const f = join(mkdtempSync(join(tmpdir(), 'cto-lines-')), 'f.txt'); // a plain file: lineCount needs no git
+    writeFileSync(f, body);
+    return lineCount(f);
   };
   assert.equal(count(''), 0);
   assert.equal(count('a'), 1);

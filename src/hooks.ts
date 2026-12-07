@@ -280,7 +280,7 @@ export function approvedDeletions(root: string, now: Date): { line: string; path
       const m = APPROVED_DELETION.exec(line);
       if (!m) continue;
       const days = Math.round((today - new Date(+m[1], +m[2] - 1, +m[3]).getTime()) / 86_400_000);
-      if (days >= 0 && days <= 7) out.push({ line, paths: m[4].split(',').map((p) => p.trim()).filter(Boolean) });
+      if (days >= 0 && days <= 7) out.push({ line, paths: m[4].split(',').map((p) => p.trim().replace(/^`|`$/g, '').replace(/\\/g, '/').replace(/^(\.\/)+/, '')).filter(Boolean) });
     }
   }
   return out;

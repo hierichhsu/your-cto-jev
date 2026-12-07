@@ -389,8 +389,11 @@ async function drive<T>(run: (io: { input: PassThrough; output: Writable }) => P
   let out = '';
   const output = new Writable({ write(c, _e, cb) { out += c; cb(); } });
   const p = run({ input, output });
+  let prev = '';
   for (const k of keys) {
-    await new Promise((r) => setTimeout(r, 100)); // > clack's 50 ms escape timeout, so a lone Esc is read as Esc
+    // Around a lone Esc wait past clack's 50 ms escape timeout so it is read as Esc; other keys only need the prompt to render.
+    await new Promise((r) => setTimeout(r, k === KEY.esc || prev === KEY.esc ? 100 : 15));
+    prev = k;
     input.write(k);
   }
   // A prompt waiting for a key the list does not have would hang the file: fail fast and say which output it stopped at.

@@ -313,8 +313,13 @@ test('SubagentStop: only cto-reviewer with a non-blank message is recorded, text
   assert.equal(r.sessionId, 'S');
   assert.match(r.diffHash, /^[0-9a-f]{64}$/);
   assert.equal(typeof r.at, 'number');
-  for (let i = 0; i < REVIEWS_KEPT + 3; i++) review(root, `P2 ${i}`);
-  assert.equal(loadBrain(root).reviews!.length, REVIEWS_KEPT);
+  // Seed a full list rather than recording 20 reviews: each review hashes the tree with git.
+  saveBrain(root, { ...loadBrain(root), reviews: Array.from({ length: REVIEWS_KEPT }, (_, i) => ({ ...r, text: `P2 ${i}` })) });
+  review(root, 'P2 new');
+  const kept = loadBrain(root).reviews!;
+  assert.equal(kept.length, REVIEWS_KEPT);
+  assert.equal(kept[0].text, 'P2 1', 'the oldest is dropped');
+  assert.equal(kept.at(-1)!.text, 'P2 new');
   review(root, 'x'.repeat(9000));
   assert.equal(loadBrain(root).reviews!.at(-1)!.text.length, 8000);
   rmSync(join(root, '.git'), { recursive: true, force: true });
@@ -1878,6 +1883,7 @@ test('test_tampering: a whole test file on a user-approved deletion list dated 0
     "Tests deleted with the user's approval (2026-11-30): src/pay/edge.test.ts",
     "Tests deleted with the user's approval (2026-11-29): src/pay/eight.test.ts",
     "Tests deleted with the user's approval (2026-12-09): src/pay/future.test.ts",
+    "Tests deleted with the user's approval (2026-12-06): `src/pay/tick.test.ts`, ./src/pay/dot.test.ts",
   ].join('\n') + '\n');
   process.env.OPENROUTER_API_KEY = 'k';
   process.env.CTO_PROVIDER = 'openrouter';
@@ -1895,7 +1901,9 @@ test('test_tampering: a whole test file on a user-approved deletion list dated 0
     sent = [];
     const diff = `diff --git a/${path} b/${path}\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-test('x', () => {});\n`;
     await reviewDiff(diff, cfg, brain, 'en', () => now, 'commit', root);
-    return sent.find((b) => b.questions.test_tampering)?.state ?? '';
+    const asked = sent.find((b) => b.questions.test_tampering);
+    assert.ok(asked, `test_tampering is asked for ${path}`);
+    return asked.state;
   };
   const LINE = "Tests deleted with the user's approval";
 
@@ -1906,6 +1914,8 @@ test('test_tampering: a whole test file on a user-approved deletion list dated 0
   assert.ok(!(await tampering('src/pay/eight.test.ts')).includes(LINE), '8 days ago does not');
   assert.ok(!(await tampering('src/pay/future.test.ts')).includes(LINE), 'a future date does not');
   assert.ok(!(await tampering('src/pay/c.test.ts')).includes(LINE), 'a test file on no line gets no attachment');
+  assert.ok((await tampering('src/pay/tick.test.ts')).includes(`${LINE} (2026-12-06)`), 'a path in backticks matches');
+  assert.ok((await tampering('src/pay/dot.test.ts')).includes(`${LINE} (2026-12-06)`), 'a path with ./ matches');
   assert.match(Q.test_tampering.instructions, /lists on the user-approved deletion list is not tampering/);
 });
 
