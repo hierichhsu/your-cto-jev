@@ -99,7 +99,9 @@ function linkModules(root: string, copy: string, modules: string[]): void {
  * A copy, not a link, so the command cannot change the real docs; a symlink is skipped, since it could point out of the folder.
  */
 function copyDocs(root: string, copy: string): void {
-  if (!existsSync(join(root, DOCS_DIR))) return;
+  // lstat, not existsSync: a junction or symlink at docs or docs/cto_jev is not followed, so nothing outside the repo is copied.
+  const realDir = (rel: string) => { try { return lstatSync(join(root, rel)).isDirectory(); } catch { return false; } };
+  if (!realDir('docs') || !realDir(DOCS_DIR)) return;
   const walk = (rel: string) => {
     for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
       const r = `${rel}/${e.name}`;

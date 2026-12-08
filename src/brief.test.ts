@@ -107,7 +107,9 @@ test('brief Ready: a feature with only finding tasks runs them together; no Wait
     'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 (P2) Review finding (wave X): one (files: src/a1/)\n- [ ] A-2 (P2) Review finding (wave X): two (files: src/a2/)\n',
   }));
   const b = lines.join('\n');
-  assert.match(b, /^Ready · 2 \(run together: A-1, A-2\)$/m);
+  assert.match(b, /^Ready · 2$/m, 'the cleanup wave counts as Ready');
+  assert.match(b, /^Cleanup wave · a · A-1, A-2$/m);
+  assert.ok(!b.includes('run together'), 'a cleanup wave is not run together');
   assert.ok(!b.includes('Waiting ·'));
 });
 
@@ -117,10 +119,42 @@ test('brief Waiting: only the feature with another Ready task holds its findings
     'docs/cto_jev/features/b/TASKS.md': '- [ ] B-1 (P2) Review finding (wave B-0): tidy (files: src/b1/)\n',
   }));
   const b = lines.join('\n');
-  assert.match(b, /^Ready · 2 \(run together: A-1, B-1\)$/m);
+  assert.match(b, /^Ready · 2$/m);
+  assert.match(b, /^Cleanup wave · b · B-1$/m, 'the finding-only feature runs as its own cleanup wave');
+  assert.ok(!/run together: .*B-1/.test(b), 'B-1 is not run together with A-1');
   assert.match(b, /^Waiting · findings · 1$/m);
   assert.match(b, /^  A-2 .*runs as one cleanup wave/m);
   assert.ok(!/^  B-1 .*runs as one cleanup wave/m.test(b), 'the finding-only feature is not held');
+});
+
+test('brief Ready: a (P1) finding is never held; it runs like a normal task', () => {
+  const b = brief(repo({
+    'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 List UI (files: src/a1/)\n- [ ] A-2 (P1) Review finding (wave UI-1): crash on empty list (files: src/a2/)\n',
+  })).join('\n');
+  assert.match(b, /^Ready · 2 \(run together: A-2, A-1\)$/m, 'P1 sorts first, like any P1 task');
+  assert.ok(!b.includes('Waiting ·'), 'the P1 finding is not waiting');
+  assert.ok(!b.includes('Cleanup wave'), 'a P1 finding is not a cleanup wave');
+});
+
+test('brief Cleanup wave: a finding-only feature beside another feature normal tasks gets its own line, not run together', () => {
+  const b = brief(repo({
+    'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 List UI (files: src/a1/)\n- [ ] A-2 Cart UI (files: src/a2/)\n',
+    'docs/cto_jev/features/b/TASKS.md': '- [ ] B-1 (P2) Review finding (wave B-0): tidy (files: src/b1/)\n',
+  })).join('\n');
+  assert.match(b, /^Ready · 3 \(run together: A-1, A-2\)$/m);
+  assert.match(b, /^Cleanup wave · b · B-1$/m);
+  assert.ok(!/run together: .*B-1/.test(b), 'B-1 is not run together with A-1 and A-2');
+});
+
+test('brief Cleanup wave: two finding-only features get two cleanup lines', () => {
+  const b = brief(repo({
+    'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 (P2) Review finding (wave A-0): one (files: src/a1/)\n',
+    'docs/cto_jev/features/b/TASKS.md': '- [ ] B-1 (P2) Review finding (wave B-0): two (files: src/b1/)\n',
+  })).join('\n');
+  assert.match(b, /^Ready · 2$/m);
+  assert.match(b, /^Cleanup wave · a · A-1$/m);
+  assert.match(b, /^Cleanup wave · b · B-1$/m);
+  assert.ok(!b.includes('run together'));
 });
 
 test('brief Waiting: the prototype stage holds findings the same way and keeps its Stage line', () => {

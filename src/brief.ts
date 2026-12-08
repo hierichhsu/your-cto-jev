@@ -190,26 +190,37 @@ export function flowLines(root: string, lang: Lang = 'en'): string[] {
   // P1 before everything, P3 after everything; no tag means P2. Stable, so file order holds within a rank.
   const rank = (t: Task) => (t.priority === 'P1' ? 0 : t.priority === 'P3' ? 2 : 1);
   const ready = [...open.ready].sort((a, b) => rank(a) - rank(b));
-  // A finding task waits while its feature has another Ready task: the feature's findings then run as one cleanup wave.
-  const held = (t: Task) => isFinding(t) && ready.some((o) => o.feature === t.feature && !isFinding(o));
+  // A finding task below P1 waits while its feature has another Ready task: the feature's findings then run as one cleanup wave.
+  const held = (t: Task) => isFinding(t) && t.priority !== 'P1' && ready.some((o) => o.feature === t.feature && !isFinding(o));
   const waiting = ready.filter(held);
-  const runnable = ready.filter((t) => !held(t));
+  // The rest of the finding tasks below P1 (their feature has no other Ready task) run alone, one cleanup wave per feature.
+  const cleanup = ready.filter((t) => isFinding(t) && t.priority !== 'P1' && !held(t));
+  const waves = new Map<string, Task[]>();
+  for (const t of cleanup) waves.set(t.feature, [...(waves.get(t.feature) ?? []), t]);
+  const runnable = ready.filter((t) => !held(t) && !cleanup.includes(t));
   const together = parallelTasks(runnable);
   const idW = Math.max(8, ...tasks.map((t) => t.id.length));
   // Nothing truncated: the text and the acceptance command are what the agent dispatches and runs.
   const line = (t: Task, rest: string) => `  ${t.id.padEnd(idW)}  ${(t.priority ? `${t.priority} ` : '') + t.text}  ${rest}`;
+  const readyLine = (t: Task, group: Task[]) => {
+    const first = group.includes(t) ? undefined : group.find((o) => overlaps(o.files, t.files));
+    const note = t.seq ? '  (seq: runs alone)' : !t.files.length ? '  (no files: runs alone; add (files:))' : first ? `  (overlaps ${first.id}: run after)` : '';
+    return line(t, `files ${t.files.join(', ') || '-'}  accept: ${t.accept ?? '-'}${note}`);
+  };
 
   const counts = (['active', 'planned', 'done'] as const).filter((s) => rows.some((r) => r.status === s)).map((s) => `${rows.filter((r) => r.status === s).length} ${s}`);
   const pending = rows.filter((r) => r.signoff !== 'approved').map((r) => `${r.slug} (concept ${r.signoff})`);
   const L = ['', ['Features', String(rows.length), ...counts, ...(pending.length ? [`sign-off pending: ${pending.join(', ')}`] : [])].join(' · ')];
 
-  L.push('', runnable.length
-    ? `Ready · ${runnable.length}${together.length > 1 ? ` (run together: ${together.map((t) => t.id).join(', ')})` : ''}`
+  const readyCount = runnable.length + cleanup.length;
+  L.push('', readyCount
+    ? `Ready · ${readyCount}${together.length > 1 ? ` (run together: ${together.map((t) => t.id).join(', ')})` : ''}`
     : `Ready · none${tasks.length ? '' : ` · add tasks to ${FLOW_DIR}/features/<slug>/TASKS.md`}`);
-  for (const t of runnable) {
-    const first = together.includes(t) ? undefined : together.find((o) => overlaps(o.files, t.files));
-    const note = t.seq ? '  (seq: runs alone)' : !t.files.length ? '  (no files: runs alone; add (files:))' : first ? `  (overlaps ${first.id}: run after)` : '';
-    L.push(line(t, `files ${t.files.join(', ') || '-'}  accept: ${t.accept ?? '-'}${note}`));
+  for (const t of runnable) L.push(readyLine(t, together));
+  for (const [feature, wave] of waves) {
+    L.push(`Cleanup wave · ${feature} · ${wave.map((t) => t.id).join(', ')}`);
+    const waveTogether = parallelTasks(wave);
+    for (const t of wave) L.push(readyLine(t, waveTogether));
   }
   if (waiting.length) {
     L.push('', `Waiting · findings · ${waiting.length}`);

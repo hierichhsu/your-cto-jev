@@ -95,6 +95,12 @@ test('cto --help usage names every top-level command in both languages', () => {
   }
 });
 
+test('cto --help usage shows cto red with --base in both languages, as red_usage does', () => {
+  // The skill tells agents to pass --base, so the usage line must show it too (PLAT-31)
+  assert.ok(t('zh-TW', 'usage').includes('cto red <任務 id> [--base <commit>]'), 'zh-TW usage misses [--base <commit>] after cto red');
+  assert.ok(t('en', 'usage').includes('cto red <task id> [--base <commit>]'), 'en usage misses [--base <commit>] after cto red');
+});
+
 // ---------- fetch mock ----------
 type Reply = { status: number; body: unknown } | 'timeout';
 function mockFetch(replies: Record<string, Reply[]>) {

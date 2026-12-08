@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -291,6 +291,34 @@ test('cto red: a tracked docs/cto_jev/ still comes from git, so the red run sees
     dropTree(copy);
   }
 });
+
+// Passes only when the control run finds no doc at the path: exit 0 here means this command ran and saw no linked doc.
+const DOC_ABSENT = `node --test src/a.test.mjs && node -e "process.exit(require('fs').existsSync('${DOCS}') ? 1 : 0)"`;
+for (const linkRel of ['docs/cto_jev', 'docs']) {
+  test(`cto red: a ${linkRel} that is a junction is not copied, so the folder it points to never reaches a copy`, async () => {
+    const root = repo({}, DOC_ABSENT);
+    git(root, 'rm', '-r', '-q', '--cached', 'docs/cto_jev');
+    git(root, 'commit', '-qm', 'docs untracked');
+    writeFileSync(join(root, '.git', 'info', 'exclude'), `${linkRel}/\n`, { flag: 'a' });
+    write(root, DOCS, `# x SPEC\n\n${DOC_MARK}\n`);
+    prove(root);
+    // The junction's target holds the real files; a copy of the whole linked folder stands in for the outside folder.
+    const target = join(TMP, `linked-${linkRel.replace('/', '-')}`);
+    cpSync(join(root, linkRel), target, { recursive: true });
+    rmSync(join(root, linkRel), { recursive: true, force: true });
+    symlinkSync(target, join(root, linkRel), process.platform === 'win32' ? 'junction' : 'dir');
+    const r = await red(root, 'P-1', { ...RUN, keep: true });
+    const copy = r.copy ?? '';
+    try {
+      // Exit 0 means the control run's acceptance command ran and passed, so the absence checks below are real.
+      assert.equal(r.code, 0, r.lines.join('\n'));
+      assert.ok(!existsSync(join(copy, 'control', DOCS)), 'control copy: the linked doc is not copied');
+      assert.ok(!existsSync(join(copy, 'red', DOCS)), 'red copy: the linked doc is not copied');
+    } finally {
+      dropTree(copy);
+    }
+  });
+}
 
 test('cto red: a command still running past the total budget is red_timeout, its process tree is killed and the copy deleted', async () => {
   const pidFile = join(TMP, 'pid.txt');
