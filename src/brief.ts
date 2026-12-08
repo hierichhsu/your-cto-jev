@@ -8,12 +8,12 @@ import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons
 import { isCodeFile, isTestFile, parsePlan } from './tests.js';
 import { BOX, isManualAccept } from './turn.js';
 
+// `cto brief`: what an agent should know before it starts working in this repo. Read by agents (Claude Code gets it
+// at SessionStart), so it is English only and fits on one screen.
+
 /** Terminal columns: CJK and full-width characters take two. Lives here, not in setupui.ts, so the hook path never loads clack. */
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
 export const displayWidth = (s: string) => [...s].reduce((w, ch) => w + (WIDE.test(ch) ? 2 : 1), 0);
-
-// `cto brief`: what an agent should know before it starts working in this repo. Read by agents (Claude Code gets it
-// at SessionStart), so it is English only and fits on one screen.
 
 const git = (cwd: string, ...args: string[]) => {
   try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
@@ -103,12 +103,13 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
   // harness, a finding) also own e2e/.
   // shortcut: only a top-level e2e/ is looked at, not a playwright testDir elsewhere; read the config if a repo needs it.
   const splitOpen = tasks.some((t) => !t.done && /^split the end-to-end tests into feature folders/i.test(t.text.trim()));
+  // Folder names match slugs exactly: a wave runs e2e/<slug>/, so e2e/UI/ for slug ui would never run on a case-sensitive
+  // checkout. Reporting it asks for the rename instead.
   const homes = new Set([...features, 'platform']);
-  // Walks by hand, one level down only (a flat e2e/tests/), so feature folders, dot folders (.output, .auth),
-  // node_modules and deep trees (a fixture app's own unit tests, reports) are never entered.
+  // shortcut: fixtures and node_modules are never walked (a fixture app keeps its own unit tests there), so a spec filed inside a fixtures folder is not flagged; upgrade when a repo keeps specs there.
   const list = (dir: string) => { try { return readdirSync(join(root, dir), { withFileTypes: true }); } catch { return []; } }; // an unreadable folder (a root-owned volume) must not crash brief
   const testsIn = (dir: string, rel: string): string[] => list(dir).flatMap((d) => {
-    if (d.isDirectory()) return rel || d.name.startsWith('.') || d.name === 'node_modules' || homes.has(d.name) ? [] : testsIn(`${dir}/${d.name}`, `${d.name}/`);
+    if (d.isDirectory()) return d.name.startsWith('.') || d.name === 'node_modules' || d.name === 'fixtures' || (!rel && homes.has(d.name)) ? [] : testsIn(`${dir}/${d.name}`, `${rel}${d.name}/`);
     return d.isFile() && /\.(spec|test|cy)\.[cm]?[jt]sx?$/.test(d.name) ? [`${rel}${d.name}`] : [];
   });
   const loose = splitOpen || !loadConfig(root).e2e_folders || !existsSync(join(root, 'e2e')) ? [] : testsIn('e2e', '').sort();

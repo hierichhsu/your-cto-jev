@@ -19,9 +19,9 @@ const REPEATS_MIN = 0.6;
 const PART_TOKENS = 7000; // a test file; two of them for a pair
 const SPEC_TOKENS = 12000; // with a test file, inside Jev's 24k chunk
 export const TEST_FILE = /\.(test|spec|cy)\.[cm]?[jt]sx?$/;
-// Test file names outside JS/TS, so a mature Python, Go, Ruby, JVM, .NET or Rust repo is not taken for a new project.
-export const ANY_LANG_TEST = /(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go)|[^/]*_spec\.rb|[^/]*Tests?\.(java|kt|cs)|tests\/[^/]*\.rs)$/;
-const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|py|go|rb|java|kt|cs|rs)$/;
+// Test file names outside JS/TS, so a mature Python, Go, Ruby, JVM, .NET, Rust, PHP, Elixir or Swift repo is not taken for a new project.
+export const ANY_LANG_TEST = /(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go|exs)|[^/]*_spec\.rb|[^/]*Tests?\.(java|kt|cs|php|swift)|tests\/[^/]*\.rs)$/;
+const CODE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|py|go|rb|java|kt|cs|rs|php|swift|ex|exs)$/;
 const NOT_CODE_DIR = /(^|\/)(dist|build|out|vendor|node_modules|coverage|test|tests|e2e|__tests__)\//;
 
 /** A test by name, or a code file under `__tests__/` at any depth (Jest's convention, no `.test.` in the name). */

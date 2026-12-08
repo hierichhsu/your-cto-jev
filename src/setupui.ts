@@ -35,7 +35,6 @@ type Step = (s: SetupState) => Promise<SetupState | typeof BACK>;
 const PROVIDER_ORDER = DEFAULT_ORDER;
 const dim = (s: string) => styleText('dim', s);
 const tail = (v: string) => `…${v.slice(-4)}`;
-export { displayWidth };
 const pad = (s: string, w: number) => s + ' '.repeat(Math.max(0, w - displayWidth(s)));
 
 /**

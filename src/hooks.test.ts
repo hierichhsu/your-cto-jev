@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { agents } from './agents.js';
 import { loadBrain, loadConfig, renameWithRetry, saveBrain, saveKeeping, withBrainLock } from './brain.js';
 import { FLOW_DIR } from './flow.js';
-import { adrQuestion, agentGuard, agentPre, driftContext, gitCommit, gitPush, Q, recordReview, reviewDiff, REVIEWS_KEPT, stagedDiff, treeHash } from './hooks.js';
+import { adrQuestion, agentGuard, agentPre, agentPrompt, driftContext, gitCommit, gitPush, Q, recordReview, reviewDiff, REVIEWS_KEPT, stagedDiff, treeHash } from './hooks.js';
 
 process.env.CTO_NO_UPDATE_CHECK = '1';
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or write the user's real keys and prefs
@@ -1940,5 +1940,48 @@ test('test_tampering: every chunk of an approved deleted test file that splits o
   assert.ok(states.length >= 2, `the file is split into ${states.length} chunk(s), expected 2+`);
   for (const state of states) {
     assert.ok(state.includes("Tests deleted with the user's approval (2026-12-05): src/pay/big.test.ts"), 'a chunk of the approved file carries its line');
+  }
+});
+
+test('sign-off reply: 啦 啊 喔 囉 after a yes still opens with a yes; a word that only starts like one does not', async () => {
+  const keys = { OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY, CTO_PROVIDER: process.env.CTO_PROVIDER };
+  const realFetch = globalThis.fetch;
+  process.env.OPENROUTER_API_KEY = 'k';
+  process.env.CTO_PROVIDER = 'openrouter';
+  let calls = 0;
+  globalThis.fetch = (async () => { // Jev says this reply is not a sign-off
+    calls++;
+    return new Response(JSON.stringify(answers({ signoff_approved: noul(0.1), destructive_command: noul(0.1) })));
+  }) as any;
+  const doc = `${FLOW_DIR}/features/pay/CONCEPT.md`;
+  const review = `請你看\n**Review:** ${doc}\n\n- 做 pay`;
+  const reply = (prompt: string) => {
+    const root = mkdtempSync(join(tmpdir(), 'cto-yes-'));
+    mkdirSync(join(root, FLOW_DIR, 'features', 'pay'), { recursive: true });
+    writeFileSync(join(root, doc), '# pay\n\nStatus: draft\n\nwhy\n');
+    const transcriptPath = join(root, 't.jsonl');
+    writeFileSync(transcriptPath, [
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'write' } }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: review }] } }),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } }),
+    ].join('\n') + '\n');
+    return agentPrompt({ transcriptPath, cwd: root, prompt }, { root, lang: 'zh-TW' });
+  };
+  try {
+    for (const p of ['好啦，另外 CI 一直紅', '可以啊，不過先改 x', 'ok啦，另外 CI 一直紅']) {
+      const before = calls;
+      const out = await reply(p);
+      assert.equal(calls, before + 1, `${p}: Jev judges`);
+      assert.match(JSON.parse(out.stdout!).systemMessage, /沒有簽核：這則回覆不只是同意/, `${p}: a yes that goes on is told it is not signed`);
+    }
+    for (const p of ['好像不對，少了一個欄位', '可以囉嗦一下', '好啦像不對', '好啦']) {
+      const before = calls;
+      const out = await reply(p);
+      assert.equal(calls, before + 1, `${p}: Jev judges`);
+      assert.deepEqual(out, { code: 0, stderr: [] }, `${p}: not a yes that goes on (or a bare yes), silent when Jev says no`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [k, v] of Object.entries(keys)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });

@@ -44,7 +44,8 @@ const MESSAGE_BEFORE = /(?:&&|\|\||[|(\$]|(?:\brun|\bRun|跑|執行)\s*`?)$/;
 // A colon or an opening quote right before the mention: it counts only when the rest reads as a command
 // (`Usage: cto chek`, `'cto chek'`), so `'cto will check your repo'` stays prose.
 const MESSAGE_LEAD = /[:'"“「]$/;
-const COMMAND_REST = /^\s*(?:$|[;'"`,.:)\]]|\[|--|<)/;
+// A task id argument (`P-1`) reads as a command too; a plain word or a number (`cto will check`, `cto found 3 issues`) stays prose.
+const COMMAND_REST = /^\s*(?:$|[;'"`,.:)\]]|\[|--|<|[A-Z]+-\d)/;
 
 function codeSpans(text: string): string[] {
   const spans: string[] = [];
@@ -166,6 +167,14 @@ test('a cto mention after a colon or a quote is checked when it reads as a comma
   assert.ok(quoted.some((f) => f.includes('unknown subcommand "cto chek"')), quoted.join('\n'));
   assert.deepEqual(unknownIn('msg', "  p: () => 'cto will check your repo',", 'message'), []);
   assert.deepEqual(unknownIn('msg', "  n: () => 'Note: cto will check',", 'message'), []);
+});
+
+test('a cto mention followed by an id argument (P-1) after a colon or a quote is checked as a command', () => {
+  const usage = unknownIn('msg', "  u: () => 'Usage: cto chek P-1',", 'message');
+  assert.ok(usage.some((f) => f.includes('unknown subcommand "cto chek"')), usage.join('\n'));
+  const quoted = unknownIn('msg', "  q: () => 'cto chek P-1',", 'message');
+  assert.ok(quoted.some((f) => f.includes('unknown subcommand "cto chek"')), quoted.join('\n'));
+  assert.deepEqual(unknownIn('msg', "  n: () => 'cto found 3 issues',", 'message'), [], 'a number after a word is prose');
 });
 
 // Strict: a deliberate exception goes into ALLOWED with a `// finding:` line, never into a todo (a todo never fails the run).

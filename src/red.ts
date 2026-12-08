@@ -18,9 +18,8 @@ const OLD_COPY_MS = 60 * 60_000;
 const MAX_BUFFER = 256 * 1024 * 1024;
 // The last lines of an acceptance run, shown when it does not prove the change: enough for one failing test in TAP (Node 22 to a pipe), its YAML block plus the summary.
 const TAIL_LINES = 40;
-const TAIL_BYTES = 16 * 1024;
+const LINE_CHARS = 2000; // a tail line longer than this is cut, so memory stays bounded
 // Result lines (TAP ok / not ok, spec reporter ✔ / ✖) are kept beyond the tail, so a failure is not cut off by a later test or a long stack.
-const RESULT = /^\s*((not )?ok \d+ -|[✔✖] )/;
 const FAILED = /^\s*(not ok \d+ -|✖ )/;
 const RESULT_LINES = 100;
 const RESULT_CHARS = 300;
@@ -194,43 +193,36 @@ function runAccept(cmd: string, cwd: string, deadline: number): Promise<{ exit: 
   return new Promise((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
-    let out: Buffer = Buffer.alloc(0);
     const results: string[] = [];
     const addResult = (line: string) => {
       const l = line.replace(/\r$/, '');
-      if (!RESULT.test(l)) return;
+      // Failures only: a passing line is not what the reader needs, and a suite of hundreds would fill the list with them.
+      if (!FAILED.test(l)) return;
       results.push(l);
-      // A passing line goes first: a failure is what the reader needs, however many passes come after it.
-      if (results.length > RESULT_LINES) results.splice(Math.max(0, results.findIndex((r) => !FAILED.test(r))), 1);
+      if (results.length > RESULT_LINES) results.shift();
     };
-    let skipToLine = false; // the window was emptied inside a long line: drop the rest of that line from later chunks
-    const keepTail = (chunk: Buffer) => {
-      if (skipToLine) {
-        const nl = chunk.indexOf(0x0a);
-        if (nl < 0) return;
-        chunk = chunk.subarray(nl + 1);
-        skipToLine = false;
-      }
-      out = Buffer.concat([out, chunk]);
-      if (out.length <= TAIL_BYTES * 2) return;
-      out = out.subarray(-TAIL_BYTES);
-      // A byte cut can land inside a character or a line: start after the first line break in the window.
-      const nl = out.indexOf(0x0a);
-      if (nl >= 0) out = out.subarray(nl + 1);
-      else { out = Buffer.alloc(0); skipToLine = true; }
+    // One tail of whole lines for both pipes, in the order they end, so stderr and stdout keep their real order.
+    const tailLines: string[] = [];
+    const addLine = (line: string) => {
+      const l = line.replace(/\r$/, '');
+      addResult(l.slice(0, RESULT_CHARS));
+      if (!l) return;
+      tailLines.push(l);
+      if (tailLines.length > TAIL_LINES) tailLines.shift();
     };
-    // One reader per pipe: a character split across two chunks is decoded whole, and a line is kept only up to RESULT_CHARS.
+    // One reader per pipe, each holding its own unfinished line: a long line on one pipe must not cost the other pipe its
+    // lines. A character split across two chunks is decoded whole, and a line is kept only up to LINE_CHARS.
     const reader = () => {
       const dec = new StringDecoder('utf8');
       let open = '';
       const feed = (text: string) => {
         const [first, ...rest] = text.split('\n');
-        open = (open + first).slice(0, RESULT_CHARS);
-        for (const line of rest) { addResult(open); open = line.slice(0, RESULT_CHARS); }
+        open = (open + first).slice(0, LINE_CHARS);
+        for (const line of rest) { addLine(open); open = line.slice(0, LINE_CHARS); }
       };
       return {
-        data: (chunk: Buffer) => { keepTail(chunk); feed(dec.write(chunk)); },
-        end: () => { feed(dec.end()); addResult(open); },
+        data: (chunk: Buffer) => feed(dec.write(chunk)),
+        end: () => { feed(dec.end()); addLine(open); open = ''; },
       };
     };
     const stdout = reader();
@@ -241,7 +233,7 @@ function runAccept(cmd: string, cwd: string, deadline: number): Promise<{ exit: 
       if (timer) clearTimeout(timer);
       stdout.end();
       stderr.end();
-      const tail = out.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-TAIL_LINES);
+      const tail = tailLines;
       const shown = new Set(tail.map((l) => l.slice(0, RESULT_CHARS)));
       resolve({ exit, lines: [...results.filter((r) => !shown.has(r)), ...tail] });
     };

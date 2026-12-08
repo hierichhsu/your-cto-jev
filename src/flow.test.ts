@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { FLOW_DIR, duplicateIds, featureIndex, indexStale, openTasks, parseTasks, renderIndex, runsAlone, writeIndex } from './flow.js';
+import { FLOW_DIR, duplicateIds, featureIndex, indexStale, openTasks, parseTasks, renderIndex, runsAlone, writeIndex, type Task } from './flow.js';
 
 test('openTasks: after: on a parent waits for its children, not its own box; full-width 驗收： is read; duplicate ids found', () => {
   const tasks = parseTasks([
@@ -57,6 +57,31 @@ test('parseTasks: an unclosed tag before many code spans parses at once (no expo
   const start = Date.now();
   parseTasks(`- [ ] A-8 broken (files: src/a.ts, ${'`x` '.repeat(30)}`, 'a', 'TASKS.md');
   assert.ok(Date.now() - start < 500, `took ${Date.now() - start} ms`);
+});
+
+test('parseTasks: a stray backtick pairs with nothing in the next tag, and one span around the whole list leaves no backtick in a path', () => {
+  const [t] = parseTasks('- [ ] A-10 odd (files: a`b.ts, `src/c.ts`) (after: `A-9`)', 'a', 'TASKS.md');
+  assert.deepEqual(t.files, ['a`b.ts', 'src/c.ts']);
+  assert.deepEqual(t.after, ['A-9']);
+  const [w] = parseTasks('- [ ] A-14 wrapped (files: `src/a.ts, src/b.ts`) see `foo`', 'a', 'TASKS.md');
+  assert.deepEqual(w.files, ['src/a.ts', 'src/b.ts']);
+  assert.equal(w.text, 'wrapped see `foo`');
+});
+
+test('parseTasks: a line of 20k spaces parses fast with or without a tag after it (the space run is tried once)', () => {
+  const pad = ' '.repeat(20000);
+  const cases: [string, (t: Task) => boolean][] = [
+    [`- [ ] A-11 a${pad}b`, (t) => t.text === `a${pad}b`],
+    [`- [ ] A-12 a${pad}(P1) (files: src/d.ts)`, (t) => t.priority === 'P1' && t.files.join() === 'src/d.ts' && t.text === 'a'],
+    [`- [ ] A-13 a${pad}(seq) b`, (t) => t.seq === true && t.text === 'a b'],
+  ];
+  for (const [line, ok] of cases) {
+    const start = Date.now();
+    const [t] = parseTasks(line, 'a', 'TASKS.md');
+    const ms = Date.now() - start;
+    assert.ok(ok(t), `parsed wrongly: ${JSON.stringify(t)}`);
+    assert.ok(ms < 200, `took ${ms} ms`);
+  }
 });
 
 test('parseTasks reads the acceptance line as the stop check does: indented under its own item, first one only', () => {
