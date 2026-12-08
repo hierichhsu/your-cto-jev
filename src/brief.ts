@@ -179,7 +179,7 @@ export function testsLines(root: string, prototype: boolean, testPlan: boolean, 
 }
 
 /** The development flow (docs/cto_jev/features): Ready and Blocked tasks, pending sign-offs, unknown fields. Empty when the repo does not use it. */
-export function flowLines(root: string, lang: Lang = 'en'): string[] {
+export function flowLines(root: string, lang: Lang = 'en', prototype = false): string[] {
   if (!existsSync(join(root, FLOW_DIR, 'features'))) return [];
   try { writeIndex(root); } catch { /* read-only checkout (CI): brief still reads, it just cannot refresh INDEX.md */ }
   const rows = featureIndex(root);
@@ -191,7 +191,8 @@ export function flowLines(root: string, lang: Lang = 'en'): string[] {
   const rank = (t: Task) => (t.priority === 'P1' ? 0 : t.priority === 'P3' ? 2 : 1);
   const ready = [...open.ready].sort((a, b) => rank(a) - rank(b));
   // A finding task below P1 waits while its feature has another Ready task: the feature's findings then run as one cleanup wave.
-  const held = (t: Task) => isFinding(t) && t.priority !== 'P1' && ready.some((o) => o.feature === t.feature && !isFinding(o));
+  // In prototype there is no cleanup wave, so every such finding waits for build.
+  const held = (t: Task) => isFinding(t) && t.priority !== 'P1' && (prototype || ready.some((o) => o.feature === t.feature && !isFinding(o)));
   const waiting = ready.filter(held);
   // The rest of the finding tasks below P1 (their feature has no other Ready task) run alone, one cleanup wave per feature.
   const cleanup = ready.filter((t) => isFinding(t) && t.priority !== 'P1' && !held(t));
@@ -224,7 +225,7 @@ export function flowLines(root: string, lang: Lang = 'en'): string[] {
   }
   if (waiting.length) {
     L.push('', `Waiting · findings · ${waiting.length}`);
-    for (const t of waiting) L.push(line(t, "runs as one cleanup wave after the feature's other tasks"));
+    for (const t of waiting) L.push(line(t, prototype ? 'waits for build' : "runs as one cleanup wave after the feature's other tasks"));
   }
   if (blocked.length) {
     L.push('', `Blocked · ${blocked.length}`);
@@ -283,7 +284,7 @@ export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string
 
   if (cfg.stage === 'prototype') L.push('Stage         prototype: get the main path running for the user; tests stay light; P2/P3 review findings wait for build, even when listed Ready (see Stage in the cto-jev skill)');
   L.push(...testsLines(root, cfg.stage === 'prototype', cfg.test_plan, lang));
-  L.push(...flowLines(root, lang));
+  L.push(...flowLines(root, lang, cfg.stage === 'prototype'));
   const flow = flowLine(root, brain, now);
   if (flow) L.push('', flow);
   const plans = openPlanItems(root);
