@@ -7,6 +7,7 @@ import { detectTestCommand } from './brief.js';
 import { estimateTokens } from './diff.js';
 import { FLOW_DIR, loadTasks } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
+import { flowMetrics, lastReleaseTag, METRIC_KEYS, METRIC_NAMES, type FlowMetrics } from './metrics.js';
 import { maskSensitiveState } from './masker.js';
 import type { JevQuestion } from './types.js';
 import { isDropped, isManualAccept } from './turn.js';
@@ -198,12 +199,12 @@ const gitZ = (root: string, args: string[]): string[] | undefined => {
   try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return undefined; }
 };
 
-/** The last release: the newest tag, else the merge-base with the first protected branch (or main). Undefined when neither exists. */
+/** The last release: the newest v* tag (the same lookup as the flow metrics), else the merge-base with the first protected branch (or main). Undefined when neither exists. */
 function releaseBase(root: string, cfg: CtoConfig): string | undefined {
   const git = (args: string[]) => {
     try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined; } catch { return undefined; }
   };
-  return git(['describe', '--tags', '--abbrev=0']) ?? git(['merge-base', 'HEAD', cfg.protected_branches[0] ?? 'main']);
+  return lastReleaseTag(root) ?? git(['merge-base', 'HEAD', cfg.protected_branches[0] ?? 'main']);
 }
 
 const normPath = (p: string) => p.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
@@ -282,6 +283,22 @@ export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; acc
     .map((t) => ({ id: t.id, accept: t.accept! }));
 }
 
+/** The Flow section: this release against the one before. Nothing when git or a REVIEW.md cannot be read. */
+export function renderFlow(f: FlowMetrics | undefined, lang: Lang = 'en'): string[] {
+  if (!f) return [];
+  const head = f.tag
+    ? tr(lang, 'flow_metrics_head', { tag: f.tag, before: f.prevTag ? `${f.prevTag}..${f.tag}` : tr(lang, 'flow_metrics_before_up_to', { tag: f.tag }) })
+    : tr(lang, 'flow_metrics_head_days');
+  const num = (v?: number) => (v === undefined ? '-' : v.toFixed(1)); // undefined: no review in this period
+  const rows = METRIC_KEYS.map((k) => {
+    const cur = `  ${METRIC_NAMES[k]}  ${num(f.current.avg[k])}`;
+    if (!f.comparable) return cur;
+    const prev = f.previous.avg[k] === undefined ? 'n/a' : num(f.previous.avg[k]); // long turns of a period no warning covers
+    return `${cur}  ${tr(lang, 'flow_metrics_row', { prev })}${f.worse[k] ? `  ${tr(lang, 'flow_metrics_worse')}` : ''}`;
+  });
+  return [`${head}${f.comparable ? '' : tr(lang, 'flow_metrics_few')}`, ...rows];
+}
+
 /** `cto tests`: the rule-based unplanned list first (when test_plan is on), then the Jev screen, saved with cooldowns as `cto docs` does, then the acceptance to re-run (printed only when there is some). */
 export async function runTests(root: string, lang: Lang): Promise<string[]> {
   const cfg = loadConfig(root);
@@ -293,5 +310,6 @@ export async function runTests(root: string, lang: Lang): Promise<string[]> {
   const rerunLines = rerun.length ? [tr(lang, 'tests_rerun', { list: rerun.map((x) => `  ${x.id}  ${x.accept}`).join('\n') })] : [];
   const findings = openFindings(root, cfg);
   const findingLines = findings.length ? [tr(lang, 'tests_findings', { list: findings.map((x) => `  ${x.id}  ${x.text.slice(0, 100)}`).join('\n') })] : [];
-  return [...head, ...renderTests(r, lang), ...rerunLines, ...findingLines];
+  const flowLines = existsSync(join(root, FLOW_DIR)) ? renderFlow(flowMetrics(root, brain, new Date()), lang) : [];
+  return [...head, ...renderTests(r, lang), ...rerunLines, ...findingLines, ...flowLines];
 }

@@ -60,6 +60,8 @@ export interface Brain {
   review_start?: Record<string, { hash: string; at: number; prompt: string; promptHash?: string }[]>;
   /** `cto red` proofs: key `<feature>:<task id>`, when the new test failed on the old code and passed on the new. */
   red?: Record<string, { at: number }>;
+  /** Each time turn-guard reminded a turn that ran long (ms). Newest TURN_WARNINGS_KEPT kept; written by claimTurnWarning only. */
+  turn_warnings?: number[];
 }
 
 export interface Review { at: number; sessionId?: string; diffHash: string; text: string; prompt?: string }
@@ -340,7 +342,40 @@ function takeOver(lock: string, afterRename?: (aside: string) => void): void {
 export function saveKeeping(root: string, brain: Brain): void {
   withBrainLock(root, () => {
     const fresh = loadBrain(root);
-    saveBrain(root, { ...brain, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red });
+    // A reminder claimed on disk for this same turn (same start) stays claimed: this copy may have been read before the claim.
+    const turn_start = { ...brain.turn_start };
+    for (const [sid, t] of Object.entries(fresh.turn_start ?? {})) {
+      if (t.warned && turn_start[sid]?.at === t.at) turn_start[sid] = { ...turn_start[sid], warned: true };
+    }
+    // Written only when a copy has turn_start: a brain that never had one must not gain `turn_start: {}`.
+    const kept = brain.turn_start || fresh.turn_start ? { turn_start } : {};
+    saveBrain(root, { ...brain, ...kept, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
+  });
+}
+
+export const TURN_WARNINGS_KEPT = 500;
+/** A turn_warnings that is not an array (hand-edited, or written by an older build) counts as empty. */
+const withWarning = (brain: Brain, at: number): number[] =>
+  [...(Array.isArray(brain.turn_warnings) ? brain.turn_warnings : []), at].sort((a, b) => a - b).slice(-TURN_WARNINGS_KEPT);
+/** Records a turn-guard reminder under the lock, on a fresh read, so a hook holding an older brain cannot drop it. */
+export function recordTurnWarning(root: string, at = Date.now()): void {
+  withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    saveBrain(root, { ...brain, turn_warnings: withWarning(brain, at) });
+  });
+}
+/**
+ * Claims this turn's reminder under the lock: `warned` is re-read here, so of the hooks that loaded the brain before either
+ * saved, the first to get the lock records the warning and gets true; the rest get false.
+ */
+export function claimTurnWarning(root: string, sessionId: string, at = Date.now()): boolean {
+  return withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    const turn = brain.turn_start?.[sessionId];
+    if (!turn || turn.warned) return false;
+    turn.warned = true;
+    saveBrain(root, { ...brain, turn_warnings: withWarning(brain, at) });
+    return true;
   });
 }
 
