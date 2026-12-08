@@ -134,6 +134,8 @@ export function openTasks(tasks: Task[]): { ready: Task[]; blocked: { task: Task
  * taken and any that runs alone: marked (seq), or with no (files:), whose reach is unknown.
  */
 export const runsAlone = (t: Task) => !!t.seq || !t.files.length;
+/** A review finding task: the marker is the only test, so a task filed before it existed gets the marker put in front. */
+export const isFinding = (t: Task) => t.text.startsWith('Review finding (');
 export function parallelTasks(ready: Task[]): Task[] {
   const out: Task[] = [];
   for (const t of ready) if (!runsAlone(t) && !out.some((o) => overlaps(o.files, t.files))) out.push(t);

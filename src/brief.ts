@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
-import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
+import { FEATURE_FILES, FLOW_DIR, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
 import { flowMetrics, type Key, METRIC_KEYS } from './metrics.js';
@@ -179,7 +179,7 @@ export function testsLines(root: string, prototype: boolean, testPlan: boolean, 
 }
 
 /** The development flow (docs/cto_jev/features): Ready and Blocked tasks, pending sign-offs, unknown fields. Empty when the repo does not use it. */
-export function flowLines(root: string, lang: Lang = 'en'): string[] {
+export function flowLines(root: string, lang: Lang = 'en', prototype = false): string[] {
   if (!existsSync(join(root, FLOW_DIR, 'features'))) return [];
   try { writeIndex(root); } catch { /* read-only checkout (CI): brief still reads, it just cannot refresh INDEX.md */ }
   const rows = featureIndex(root);
@@ -190,22 +190,42 @@ export function flowLines(root: string, lang: Lang = 'en'): string[] {
   // P1 before everything, P3 after everything; no tag means P2. Stable, so file order holds within a rank.
   const rank = (t: Task) => (t.priority === 'P1' ? 0 : t.priority === 'P3' ? 2 : 1);
   const ready = [...open.ready].sort((a, b) => rank(a) - rank(b));
-  const together = parallelTasks(ready);
+  // A finding task below P1 waits while its feature has another Ready task: the feature's findings then run as one cleanup wave.
+  // In prototype there is no cleanup wave, so every such finding waits for build.
+  const held = (t: Task) => isFinding(t) && t.priority !== 'P1' && (prototype || ready.some((o) => o.feature === t.feature && !isFinding(o)));
+  const waiting = ready.filter(held);
+  // The rest of the finding tasks below P1 (their feature has no other Ready task) run alone, one cleanup wave per feature.
+  const cleanup = ready.filter((t) => isFinding(t) && t.priority !== 'P1' && !held(t));
+  const waves = new Map<string, Task[]>();
+  for (const t of cleanup) waves.set(t.feature, [...(waves.get(t.feature) ?? []), t]);
+  const runnable = ready.filter((t) => !held(t) && !cleanup.includes(t));
+  const together = parallelTasks(runnable);
   const idW = Math.max(8, ...tasks.map((t) => t.id.length));
   // Nothing truncated: the text and the acceptance command are what the agent dispatches and runs.
   const line = (t: Task, rest: string) => `  ${t.id.padEnd(idW)}  ${(t.priority ? `${t.priority} ` : '') + t.text}  ${rest}`;
+  const readyLine = (t: Task, group: Task[]) => {
+    const first = group.includes(t) ? undefined : group.find((o) => overlaps(o.files, t.files));
+    const note = t.seq ? '  (seq: runs alone)' : !t.files.length ? '  (no files: runs alone; add (files:))' : first ? `  (overlaps ${first.id}: run after)` : '';
+    return line(t, `files ${t.files.join(', ') || '-'}  accept: ${t.accept ?? '-'}${note}`);
+  };
 
   const counts = (['active', 'planned', 'done'] as const).filter((s) => rows.some((r) => r.status === s)).map((s) => `${rows.filter((r) => r.status === s).length} ${s}`);
   const pending = rows.filter((r) => r.signoff !== 'approved').map((r) => `${r.slug} (concept ${r.signoff})`);
   const L = ['', ['Features', String(rows.length), ...counts, ...(pending.length ? [`sign-off pending: ${pending.join(', ')}`] : [])].join(' · ')];
 
-  L.push('', ready.length
-    ? `Ready · ${ready.length}${together.length > 1 ? ` (run together: ${together.map((t) => t.id).join(', ')})` : ''}`
+  const readyCount = runnable.length + cleanup.length;
+  L.push('', readyCount
+    ? `Ready · ${readyCount}${together.length > 1 ? ` (run together: ${together.map((t) => t.id).join(', ')})` : ''}`
     : `Ready · none${tasks.length ? '' : ` · add tasks to ${FLOW_DIR}/features/<slug>/TASKS.md`}`);
-  for (const t of ready) {
-    const first = together.includes(t) ? undefined : together.find((o) => overlaps(o.files, t.files));
-    const note = t.seq ? '  (seq: runs alone)' : !t.files.length ? '  (no files: runs alone; add (files:))' : first ? `  (overlaps ${first.id}: run after)` : '';
-    L.push(line(t, `files ${t.files.join(', ') || '-'}  accept: ${t.accept ?? '-'}${note}`));
+  for (const t of runnable) L.push(readyLine(t, together));
+  for (const [feature, wave] of waves) {
+    L.push(`Cleanup wave · ${feature} · ${wave.map((t) => t.id).join(', ')}`);
+    const waveTogether = parallelTasks(wave);
+    for (const t of wave) L.push(readyLine(t, waveTogether));
+  }
+  if (waiting.length) {
+    L.push('', `Waiting · findings · ${waiting.length}`);
+    for (const t of waiting) L.push(line(t, prototype ? 'waits for build' : "runs as one cleanup wave after the feature's other tasks"));
   }
   if (blocked.length) {
     L.push('', `Blocked · ${blocked.length}`);
@@ -264,7 +284,7 @@ export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string
 
   if (cfg.stage === 'prototype') L.push('Stage         prototype: get the main path running for the user; tests stay light; P2/P3 review findings wait for build, even when listed Ready (see Stage in the cto-jev skill)');
   L.push(...testsLines(root, cfg.stage === 'prototype', cfg.test_plan, lang));
-  L.push(...flowLines(root, lang));
+  L.push(...flowLines(root, lang, cfg.stage === 'prototype'));
   const flow = flowLine(root, brain, now);
   if (flow) L.push('', flow);
   const plans = openPlanItems(root);

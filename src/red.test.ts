@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -231,6 +231,94 @@ test('cto red: the red run and the control run see only the related test file an
     dropTree(copy);
   }
 });
+
+const DOCS = 'docs/cto_jev/features/x/SPEC.md';
+const DOC_MARK = 'marker-PROOF-21';
+const DOC_ACCEPT = `node --test src/a.test.mjs && grep -q ${DOC_MARK} ${DOCS}`;
+/**
+ * An untracked planning doc: no file under docs/cto_jev/ is tracked (repo() commits the task file, so it is untracked
+ * in a new commit), and .git/info/exclude keeps the folder out of git, as a real repo does.
+ */
+function untrackedDocs(root: string, body = `# x SPEC\n\n${DOC_MARK}\n`): void {
+  git(root, 'rm', '-r', '-q', '--cached', 'docs/cto_jev');
+  git(root, 'commit', '-qm', 'docs untracked');
+  write(root, DOCS, body);
+  writeFileSync(join(root, '.git', 'info', 'exclude'), 'docs/cto_jev/\n', { flag: 'a' });
+}
+
+test('cto red: an untracked docs/cto_jev/ is copied into both copies, so an acceptance command can grep the planning doc', async () => {
+  const root = repo({}, DOC_ACCEPT);
+  untrackedDocs(root);
+  prove(root);
+  const r = await red(root, 'P-1', { ...RUN, keep: true });
+  const copy = r.copy ?? '';
+  try {
+    // Exit 0 means the control run's grep found the doc, so the acceptance command ran there.
+    assert.equal(r.code, 0, r.lines.join('\n'));
+    for (const side of ['control', 'red']) {
+      const f = join(copy, side, DOCS);
+      assert.ok(existsSync(f), `${side} holds the doc`);
+      assert.ok(!lstatSync(f).isSymbolicLink(), `${side} holds a copy, not a link`);
+      assert.match(readFileSync(f, 'utf8'), new RegExp(DOC_MARK));
+    }
+  } finally {
+    dropTree(copy);
+  }
+});
+
+test('cto red: an acceptance command that writes the untracked docs changes only the copy, never the working tree', async () => {
+  const body = `# x SPEC\n\n${DOC_MARK}\n`;
+  const root = repo({}, `node --test src/a.test.mjs && echo tamper >> ${DOCS}`);
+  untrackedDocs(root, body);
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  // Exit 0 means the control run's append succeeded, so the command ran there.
+  assert.equal(r.code, 0, r.lines.join('\n'));
+  assert.equal(readFileSync(join(root, DOCS), 'utf8'), body, 'the working tree doc is unchanged');
+});
+
+test('cto red: a tracked docs/cto_jev/ still comes from git, so the red run sees the committed doc and the control sees the working tree', async () => {
+  const root = repo({ [DOCS]: '# x SPEC\n\nOLD\n' }, 'node --test src/a.test.mjs');
+  prove(root);
+  write(root, DOCS, '# x SPEC\n\nNEW\n');
+  const r = await red(root, 'P-1', { ...RUN, keep: true });
+  const copy = r.copy ?? '';
+  try {
+    assert.equal(r.code, 0, r.lines.join('\n'));
+    assert.match(readFileSync(join(copy, 'red', DOCS), 'utf8'), /OLD/, 'red copy: the committed doc');
+    assert.match(readFileSync(join(copy, 'control', DOCS), 'utf8'), /NEW/, 'control copy: the working tree doc');
+  } finally {
+    dropTree(copy);
+  }
+});
+
+// Passes only when the control run finds no doc at the path: exit 0 here means this command ran and saw no linked doc.
+const DOC_ABSENT = `node --test src/a.test.mjs && node -e "process.exit(require('fs').existsSync('${DOCS}') ? 1 : 0)"`;
+for (const linkRel of ['docs/cto_jev', 'docs']) {
+  test(`cto red: a ${linkRel} that is a junction is not copied, so the folder it points to never reaches a copy`, async () => {
+    const root = repo({}, DOC_ABSENT);
+    git(root, 'rm', '-r', '-q', '--cached', 'docs/cto_jev');
+    git(root, 'commit', '-qm', 'docs untracked');
+    writeFileSync(join(root, '.git', 'info', 'exclude'), `${linkRel}/\n`, { flag: 'a' });
+    write(root, DOCS, `# x SPEC\n\n${DOC_MARK}\n`);
+    prove(root);
+    // The junction's target holds the real files; a copy of the whole linked folder stands in for the outside folder.
+    const target = join(TMP, `linked-${linkRel.replace('/', '-')}`);
+    cpSync(join(root, linkRel), target, { recursive: true });
+    rmSync(join(root, linkRel), { recursive: true, force: true });
+    symlinkSync(target, join(root, linkRel), process.platform === 'win32' ? 'junction' : 'dir');
+    const r = await red(root, 'P-1', { ...RUN, keep: true });
+    const copy = r.copy ?? '';
+    try {
+      // Exit 0 means the control run's acceptance command ran and passed, so the absence checks below are real.
+      assert.equal(r.code, 0, r.lines.join('\n'));
+      assert.ok(!existsSync(join(copy, 'control', DOCS)), 'control copy: the linked doc is not copied');
+      assert.ok(!existsSync(join(copy, 'red', DOCS)), 'red copy: the linked doc is not copied');
+    } finally {
+      dropTree(copy);
+    }
+  });
+}
 
 test('cto red: a command still running past the total budget is red_timeout, its process tree is killed and the copy deleted', async () => {
   const pidFile = join(TMP, 'pid.txt');
