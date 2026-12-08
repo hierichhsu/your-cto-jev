@@ -286,8 +286,9 @@ export function rerunAcceptance(root: string, cfg: CtoConfig): { id: string; acc
 /** The Flow section: this release against the one before. Nothing when git or a REVIEW.md cannot be read. */
 export function renderFlow(f: FlowMetrics | undefined, lang: Lang = 'en'): string[] {
   if (!f) return [];
-  const before = f.prevTag ? `${f.prevTag}..${f.tag}` : `up to ${f.tag}`;
-  const head = f.tag ? tr(lang, 'flow_metrics_head', { tag: f.tag, before }) : tr(lang, 'flow_metrics_head_days');
+  const head = f.tag
+    ? tr(lang, 'flow_metrics_head', { tag: f.tag, before: f.prevTag ? `${f.prevTag}..${f.tag}` : tr(lang, 'flow_metrics_before_up_to', { tag: f.tag }) })
+    : tr(lang, 'flow_metrics_head_days');
   const num = (v?: number) => (v === undefined ? '-' : v.toFixed(1)); // undefined: no review in this period
   const rows = METRIC_KEYS.map((k) => {
     const cur = `  ${METRIC_NAMES[k]}  ${num(f.current.avg[k])}`;

@@ -17,7 +17,7 @@ export interface Review { date: string; rounds: number; p1: number; p23: number;
 /** lo is exclusive, hi inclusive; undefined is open. Dates are YYYY-MM-DD, times are ms. */
 export interface Window { lo?: string; hi?: string; loMs?: number; hiMs?: number }
 export interface Periods { tag?: string; prevTag?: string; current: Window; previous: Window }
-export interface Side { reviews: number; avg: Record<Key, number | undefined> }
+export interface Side { reviews: number; turns: number; avg: Record<Key, number | undefined> }
 export interface FlowMetrics { tag?: string; prevTag?: string; current: Side; previous: Side; comparable: boolean; worse: Record<Key, boolean> }
 
 const DAY = 86_400_000;
@@ -189,6 +189,7 @@ export function flowMetrics(root: string, brain: Brain, now: Date): FlowMetrics 
     const turns = warnings.filter((t) => inTimes(t, w)).length;
     return {
       reviews: n,
+      turns,
       avg: {
         rounds: avg(sum((r) => r.rounds)),
         p1: avg(sum((r) => r.p1)),

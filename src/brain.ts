@@ -347,7 +347,9 @@ export function saveKeeping(root: string, brain: Brain): void {
     for (const [sid, t] of Object.entries(fresh.turn_start ?? {})) {
       if (t.warned && turn_start[sid]?.at === t.at) turn_start[sid] = { ...turn_start[sid], warned: true };
     }
-    saveBrain(root, { ...brain, turn_start, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
+    // Written only when a copy has turn_start: a brain that never had one must not gain `turn_start: {}`.
+    const kept = brain.turn_start || fresh.turn_start ? { turn_start } : {};
+    saveBrain(root, { ...brain, ...kept, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
   });
 }
 

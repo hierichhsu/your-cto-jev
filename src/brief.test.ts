@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig } from './brain.js';
-import { brief, flowIssues, lineCount } from './brief.js';
+import { brief, displayWidth, flowIssues, lineCount } from './brief.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
 // never read the developer's git config (a global core.hooksPath or commit.gpgsign breaks the temp repos)
@@ -288,7 +288,7 @@ test('flowIssues: test_plan on, an open command-accepted task and no ## Tests in
 
 const RELEASE_AT = '2026-12-08T12:00:00 +0000';
 const REVIEWS = '## 2026-12-09 · wave X\n- Round 1: P1 1, P2 2, P3 0\n- Round 2: P1 0, P2 0, P3 1\n';
-const FLOW_LINE = 'Flow since v1.0.0   1 reviews · 2.0 rounds/review · 1.0 P1/review · 3.0 P2+P3/review · 0.0 left/review · 0.0 long turns/review';
+const FLOW_LINE = 'Flow since v1.0.0   1 reviews·2.0 rounds/review·1.0 P1/review·3.0 P2+P3/review·0.0 left/review·0.0 long turns/review';
 
 /** A repo whose one commit is dated `at` and tagged `tag` when given: the flow windows read both dates. */
 const datedRepo = (files: Record<string, string>, at: string, tag?: string) => {
@@ -329,8 +329,15 @@ test('brief has no Flow line without docs/cto_jev/, nor when no review and no lo
 test('brief Flow line: a long turn in this release with no review shows dashes; an unreadable REVIEW.md hides only the Flow line', () => {
   const turn = Date.parse('2026-12-09T10:00:00Z');
   const withTurn = brief(datedRepo({ [`${F}/f/TASKS.md`]: '', '.cto-brain.json': JSON.stringify({ turn_warnings: [turn] }) }, RELEASE_AT, 'v1.0.0')).join('\n');
-  assert.ok(withTurn.includes('Flow since v1.0.0   0 reviews · - rounds/review · - P1/review · - P2+P3/review · - left/review · - long turns/review'), withTurn);
+  assert.ok(withTurn.includes('Flow since v1.0.0   0 reviews·- rounds/review·- P1/review·- P2+P3/review·- left/review·- long turns/review'), withTurn);
   const broken = brief(datedRepo({ [`${F}/f/REVIEW.md/x`]: 'x\n', 'PLAN.md': '- [ ] add retry\n' }, RELEASE_AT, 'v1.0.0')).join('\n');
   assert.doesNotMatch(broken, /^Flow (since|last)/m);
   assert.match(broken, /^Features · /m, 'the rest of the brief still prints');
+});
+
+test('brief Flow line: the SPEC example, as brief prints it, fits in 120 columns', () => {
+  const b = brief(datedRepo({ [`${F}/f/REVIEW.md`]: REVIEWS }, RELEASE_AT, 'v1.0.0')).join('\n');
+  const line = b.split('\n').find((l) => l.startsWith('Flow since v1.0.0'));
+  assert.ok(line, b);
+  assert.ok(displayWidth(line) <= 120, `${displayWidth(line)} columns: ${line}`);
 });

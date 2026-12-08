@@ -368,8 +368,9 @@ const messages: Record<Lang, Record<string, Msg>> = {
     red_missing: (v) => `[cto] ${v.id} 打勾了，但沒有紅燈證明。先跑 \`cto red ${v.id} --base ${v.base}\`（舊 code 上要失敗、新 code 上要通過）；行為不變的任務在任務行標 \`(no-red: 理由)\`，理由寫進 REVIEW.md。`,
     tests_rerun: (v) => `要重跑的驗收（上次 release 之後 (files:) 改過、驗收不在全套測試裡）：\n${v.list}`,
     tests_findings: (v) => `開著的 review 發現（這次 release 涵蓋的 feature）：merge 前先跑成一波 cleanup（你擱著等使用者的 task 不跑）\n${v.list}`,
-    flow_metrics_head: (v) => `Flow 自 ${v.tag} 起 (before: ${v.before})`,
-    flow_metrics_head_days: () => 'Flow，最近 14 天 (before: 前 14 天)',
+    flow_metrics_head: (v) => `Flow 自 ${v.tag} 起 (前一段：${v.before})`,
+    flow_metrics_head_days: () => 'Flow，最近 14 天 (前一段：前 14 天)',
+    flow_metrics_before_up_to: (v) => `${v.tag} 之前`,
     flow_metrics_few: () => '：前一段不到 3 筆 review，無法比較',
   },
   en: {
@@ -688,6 +689,7 @@ const messages: Record<Lang, Record<string, Msg>> = {
     tests_findings: (v) => `Open review findings in the features this release covers: run them as one cleanup wave before the merge (skip any you parked for the user)\n${v.list}`,
     flow_metrics_head: (v) => `Flow since ${v.tag} (before: ${v.before})`,
     flow_metrics_head_days: () => 'Flow, last 14 days (before: the 14 days before)',
+    flow_metrics_before_up_to: (v) => `up to ${v.tag}`,
     flow_metrics_few: () => ': too few reviews before to compare',
   },
 };

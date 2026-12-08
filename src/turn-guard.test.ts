@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,6 +12,14 @@ process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or
 process.env.OPENROUTER_API_KEY = 'k';
 process.env.CTO_PROVIDER = 'openrouter';
 globalThis.fetch = (async () => new Response(JSON.stringify({ model: 'jev', answers: { destructive_command: { type: 'noul', noul: 0.1 } }, usage: { input_tokens: 1, output_tokens: 1 } }))) as any;
+
+test('saveKeeping: a brain with no turn_start is saved without one', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-keep-'));
+  writeFileSync(join(root, '.cto-brain.json'), L({ turn_warnings: [] }));
+  saveKeeping(root, loadBrain(root));
+  const saved = JSON.parse(readFileSync(join(root, '.cto-brain.json'), 'utf8'));
+  assert.ok(!('turn_start' in saved), `turn_start written: ${L(saved.turn_start)}`);
+});
 
 const MIN = 60_000;
 const L = JSON.stringify;

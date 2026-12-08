@@ -423,3 +423,32 @@ test('runTests: no Flow section without docs/cto_jev/', async () => {
   globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
   assert.ok(!(await runTests(root, 'en')).some((l) => l.startsWith('Flow')), 'the flow is not used here');
 });
+
+test('rerunAcceptance: the release base is the v* tag, so a later non-version tag (deploy-x) is not taken for it', () => {
+  const root = gitRepo({ [TASKS_PATH]: item('PROOF-1', 'scripts/x.mjs', 'node scripts/x.mjs'), 'scripts/x.mjs': 'v1' });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'scripts/x.mjs': 'v2' }, 'change x');
+  git(root, 'tag', 'deploy-x');
+  assert.deepEqual(rerunAcceptance(root, loadConfig(root)), [{ id: 'PROOF-1', accept: 'node scripts/x.mjs' }],
+    'the change after v1.0.0 is listed; with deploy-x as the base nothing would be');
+});
+
+test('runTests: the zh-TW Flow title names the before part in Chinese', async () => {
+  const root = flowRepo([
+    '## 2026-11-01 wave A', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-11-02 wave B', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-11-03 wave C', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-12-09 wave D', '- Round 1: P1 1, P2 1, P3 0', '',
+  ].join('\n'));
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  const out = await runTests(root, 'zh-TW');
+  assert.ok(out.includes('Flow 自 v1.0.0 起 (前一段：v1.0.0 之前)'), out.join('\n'));
+  assert.ok(!out.some((l) => l.startsWith('Flow') && l.includes('before')), 'no English before in the zh title');
+});
+
+test('runTests: the zh-TW 14-day Flow title names the before part in Chinese', async () => {
+  const root = gitRepo({ 'src/a.ts': 'v1', 'docs/cto_jev/.keep': '' });
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  const out = await runTests(root, 'zh-TW');
+  assert.ok(out.some((l) => l.startsWith('Flow，最近 14 天 (前一段：前 14 天)')), out.join('\n'));
+});

@@ -5,7 +5,7 @@ import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
 import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
-import { flowMetrics, type Key, METRIC_KEYS, METRIC_NAMES, periods } from './metrics.js';
+import { flowMetrics, type Key, METRIC_KEYS, METRIC_NAMES } from './metrics.js';
 import { isCodeFile, isTestFile, parsePlan } from './tests.js';
 import { BOX, isManualAccept } from './turn.js';
 
@@ -239,15 +239,13 @@ export function lessonLines(l: Lesson, now: number): string[] {
  */
 export function flowLine(root: string, brain: Brain, now: number): string {
   if (!existsSync(join(root, FLOW_DIR))) return '';
-  const p = periods(root, new Date(now));
-  const m = p && flowMetrics(root, brain, new Date(now));
-  if (!p || !m) return '';
-  const warnings = (Array.isArray(brain.turn_warnings) ? brain.turn_warnings : []).filter((t) => typeof t === 'number');
-  const turns = warnings.filter((t) => t > (p.current.loMs ?? -Infinity) && t <= (p.current.hiMs ?? Infinity)).length;
-  if (!m.current.reviews && !turns) return '';
+  const m = flowMetrics(root, brain, new Date(now));
+  if (!m) return '';
+  if (!m.current.reviews && !m.current.turns) return '';
   const avg = (k: Key) => m.current.avg[k]?.toFixed(1) ?? '-';
   const label = m.tag ? `since ${m.tag}` : 'last 14 days';
-  return `Flow ${label}   ${[`${m.current.reviews} reviews`, ...METRIC_KEYS.map((k) => `${avg(k)} ${METRIC_NAMES[k]}`)].join(' · ')}`;
+  // Items joined with a bare dot: the SPEC's example line stays within 120 columns.
+  return `Flow ${label}   ${[`${m.current.reviews} reviews`, ...METRIC_KEYS.map((k) => `${avg(k)} ${METRIC_NAMES[k]}`)].join('·')}`;
 }
 
 export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string[] {
