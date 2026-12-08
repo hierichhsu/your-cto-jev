@@ -274,6 +274,8 @@ Blocked · 1
   CUST-1.4  Shared types              waiting on PERM-9 (missing), CUST-1.2
 ```
 
+A `Review finding (` task below P1 waits under `Waiting · findings` while its feature has another Ready task. A feature whose only Ready tasks are finding tasks gets its own `Cleanup wave · <feature> · <ids>` line, outside `run together`. A `(P1)` finding never waits and stays in the Ready list.
+
 The skill gives the agent seven named jobs, so they cannot be confused with another skill's steps. In Claude Code type `/cto-jev <job>` (for example `/cto-jev init`); bare `/cto-jev` runs `cto brief` and names the job to run next. In other agents say the name, for example "cto-jev init" (Codex also takes `$cto-jev`):
 
 | Say | The agent |
