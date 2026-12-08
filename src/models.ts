@@ -39,6 +39,8 @@ export const MSG = {
   hooksPending: (file: string) => t(lang, 'models_hooks_pending', { file }),
   notWritten: (file: string) => t(lang, 'models_not_written', { file }),
   trackedStale: (file: string) => t(lang, 'models_tracked_stale', { file }),
+  trackedKept: (file: string) => t(lang, 'models_tracked_kept', { file }),
+  trackUnknown: (file: string) => t(lang, 'models_track_unknown', { file }),
   wouldRemove: (file: string) => t(lang, 'models_would_remove', { file }),
   get fable() { return t(lang, 'models_fable'); },
 };
@@ -267,18 +269,20 @@ function cleanProjectAgents(root: string, home: string, autoFix: boolean, show: 
     if (text === undefined || !text.includes(SKILL_MARK)) continue;
     if (tooNew(text)) { out.reported.push(MSG.tooOld(show(file), fileVersion(text)!)); continue; }
     // A file git tracks is a teammate's (a local-scope install committed it): cto leaves it, and says so only when it is stale.
-    if (isTracked(root, file)) { if (text.replace(/\r\n/g, '\n') !== AGENT_FILES[name]) out.reported.push(MSG.trackedStale(show(file))); continue; }
+    const state = trackState(root, file);
+    if (state !== 'no') { if (text.replace(/\r\n/g, '\n') !== AGENT_FILES[name]) out.reported.push(state === 'yes' ? MSG.trackedStale(show(file)) : MSG.trackUnknown(show(file))); continue; }
     if (!autoFix) out.reported.push(MSG.wouldRemove(show(file)));
     else try { unlinkSync(file); out.fixed.push(MSG.deleted(show(file))); } catch { out.reported.push(MSG.notWritten(show(file))); }
   }
 }
 
-/** Whether git tracks `file`. Only "not tracked" (exit 1) and "not a git repository" count as no; any other failure (git
- * missing, dubious ownership) counts as tracked, so cto never deletes a file it could not check. */
-export function isTracked(root: string, file: string): boolean {
-  try { execFileSync('git', ['ls-files', '--error-unmatch', '--', relative(root, file)], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } }); return true; } // C locale: the message below is matched in English
-  catch (e: any) { return !(e?.status === 1 || (e?.status === 128 && /not a git repository/i.test(String(e?.stderr ?? '')))); }
+/** Git's answer for `file`: 'no' only for "not tracked" (exit 1) and "not a git repository"; a failed check (git missing,
+ * dubious ownership) is 'unknown', and callers keep such a file, so cto never deletes a file it could not check. */
+export function trackState(root: string, file: string): 'yes' | 'no' | 'unknown' {
+  try { execFileSync('git', ['ls-files', '--error-unmatch', '--', relative(root, file)], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } }); return 'yes'; } // C locale: the message below is matched in English
+  catch (e: any) { return e?.status === 1 || (e?.status === 128 && /not a git repository/i.test(String(e?.stderr ?? ''))) ? 'no' : 'unknown'; }
 }
+export const isTracked = (root: string, file: string): boolean => trackState(root, file) !== 'no';
 
 function syncAgentFiles(dir: string, write: boolean, show: (p: string) => string, out: DriftResult) {
   for (const [name, text] of Object.entries(AGENT_FILES)) {
@@ -371,7 +375,9 @@ export function clearScope(root: string, scope: ModelsPrefs['scope'], opts: Mode
     const text = existsSync(file) ? readFileSync(file, 'utf8') : undefined;
     if (text === undefined || !text.includes(SKILL_MARK)) continue;
     if (tooNew(text)) { out.reported.push(MSG.tooOld(show(file), fileVersion(text)!)); continue; }
-    if (scope === 'local' && isTracked(root, file)) continue; // a teammate's committed file: same rule as cleanProjectAgents
+    // A teammate's committed file, or one git could not check: kept and named, same rule as cleanProjectAgents.
+    const state = scope === 'local' ? trackState(root, file) : 'no';
+    if (state !== 'no') { out.reported.push(state === 'yes' ? MSG.trackedKept(show(file)) : MSG.trackUnknown(show(file))); continue; }
     try { unlinkSync(file); out.fixed.push(MSG.deleted(show(file))); } catch { out.reported.push(MSG.notWritten(show(file))); }
   }
   return out;

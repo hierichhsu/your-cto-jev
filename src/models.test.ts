@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -531,6 +531,60 @@ test('clearScope local leaves a cto agent file git tracks (a teammate committed 
   execFileSync('git', ['add', '.'], { cwd: root });
   clearScope(root, 'local', opts);
   assert.ok(existsSync(file), 'tracked file kept');
+});
+
+test('clearScope local names the tracked agent file it keeps and says why', () => {
+  const { root, opts } = fresh();
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const name = Object.keys(AGENT_FILES)[0];
+  const file = join(root, '.claude', 'agents', name);
+  write(file, AGENT_FILES[name]);
+  execFileSync('git', ['add', '.'], { cwd: root });
+  const r = clearScope(root, 'local', opts);
+  assert.ok(existsSync(file), 'kept');
+  assert.ok(r.reported.some((l) => l.includes(name) && /keeps it/.test(l)), `kept file is named: ${r.reported.join('\n')}`);
+});
+
+test('clearScope local keeps an agent file when git cannot check it, and says it could not check', () => {
+  const { root, opts } = fresh();
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const name = Object.keys(AGENT_FILES)[0];
+  const file = join(root, '.claude', 'agents', name);
+  write(file, AGENT_FILES[name]);
+  const path = process.env.PATH;
+  process.env.PATH = ''; // git cannot be found: the check fails, so the file is unknown, not untracked
+  let r;
+  try { r = clearScope(root, 'local', opts); } finally { process.env.PATH = path; }
+  assert.ok(existsSync(file), 'a file that could not be checked is kept');
+  assert.ok(r.reported.some((l) => l.includes(name) && /could not check/.test(l)), `unknown is said: ${r.reported.join('\n')}`);
+});
+
+test('clearScope reports an agent file it cannot delete and keeps it', { skip: process.platform !== 'win32' && process.getuid?.() === 0 }, async () => {
+  const { home, root, opts } = fresh();
+  const name = Object.keys(AGENT_FILES)[0];
+  const dir = join(home, '.claude', 'agents');
+  const file = join(dir, name);
+  write(file, `${SKILL_MARK}\nold cto text\n`);
+  // Windows: a child process holds the file open without delete sharing, so unlink fails (EBUSY) while the read still works;
+  // POSIX: a folder without write permission makes the unlink fail.
+  let holder: ChildProcess | undefined;
+  if (process.platform === 'win32') {
+    holder = spawn('powershell', ['-NoProfile', '-Command', `$f = [IO.File]::Open('${file}', 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('held'); Start-Sleep -Seconds 60`], { stdio: ['ignore', 'pipe', 'ignore'] });
+    // Fails instead of hanging when PowerShell cannot start or open the file.
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('PowerShell did not hold the file within 30 s')), 30000);
+      holder!.stdout!.once('data', () => { clearTimeout(t); resolve(); });
+      holder!.once('exit', (code) => { clearTimeout(t); reject(new Error(`PowerShell exited ${code} before holding the file`)); });
+    });
+  } else chmodSync(dir, 0o555);
+  try {
+    const r = clearScope(root, 'global', opts);
+    assert.ok(existsSync(file), 'the file is kept');
+    assert.ok(r.reported.some((l) => l.includes(name) && /was not written/.test(l)), `failure is reported: ${r.reported.join('\n')}`);
+  } finally {
+    holder?.kill();
+    if (!holder) chmodSync(dir, 0o755);
+  }
 });
 
 test('global scope: a tracked project agent file with the current content is silent; only a stale one is reported', () => {

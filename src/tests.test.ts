@@ -101,11 +101,16 @@ test('cto tests: a private key cut at the clip point is masked before the cut, s
 test('test and code recognizers: __tests__ at any depth, helpers, fixtures and built output are not code', () => {
   assert.ok(isTestFile('src/a.test.ts'));
   assert.ok(isTestFile('tests_py/test_x.py'));
+  assert.ok(isTestFile('tests/UserTest.php'), 'PHP *Test.php');
+  assert.ok(isTestFile('test/parser_test.exs'), 'Elixir *_test.exs');
+  assert.ok(isTestFile('Tests/AppTests.swift'), 'Swift *Tests.swift');
+  assert.ok(!isTestFile('src/UserController.php'), 'a PHP source file is not a test');
   assert.ok(isTestFile('src/__tests__/deep/util.ts'), '__tests__ at any depth, no .test. needed');
   assert.ok(!isTestFile('src/__tests__/data.json'), '__tests__ only counts code extensions');
   assert.ok(!isTestFile('e2e/helpers.ts'));
   assert.ok(isCodeFile('src/util.ts'));
   assert.ok(isCodeFile('crates/x/src/lib.rs'));
+  for (const f of ['app/Models/User.php', 'Sources/App/main.swift', 'lib/app/worker.ex']) assert.ok(isCodeFile(f), f);
   for (const f of ['src/a.test.ts', 'src/__tests__/x.ts', 'dist/x.js', 'packages/web/build/a.js', 'vendor/y.go', 'e2e/helpers.ts', 'test/setup.ts', 'src/app.min.js', 'README.md', 'node_modules/x/index.js'])
     assert.ok(!isCodeFile(f), f);
 });
@@ -307,6 +312,18 @@ test('openFindings: open P2/P3 review findings of the features changed since the
   assert.deepEqual(openFindings(root, loadConfig(root)).map((f) => f.id), ['P-2', 'P-3'], 'only the `Review finding (` marker counts: feature tasks that mention a review are not findings');
   commit(root, { '.cto.json': '{"stage": "prototype"}' }, 'prototype');
   assert.deepEqual(openFindings(root, loadConfig(root)), [], 'prototype: findings below P1 are not tasks');
+});
+
+test('openFindings: the exact marker `Review finding (` is the only one; `Review finding:` and `Review findings` are not listed', () => {
+  const finding = (id: string, text: string) => `- [ ] ${id} ${text} (files: src/a.ts)\n  驗收: npm test\n`;
+  const proof = item('P-1', 'src/a.ts', 'npm test')
+    + finding('P-2', 'Review finding (wave P-1): fix x (P3)')
+    + finding('P-3', 'Review finding: fix y (P3)')
+    + finding('P-4', 'Review findings: fix z (P3)');
+  const root = gitRepo({ [TASKS_PATH]: proof, 'src/a.ts': 'v1' });
+  git(root, 'tag', 'v1.0.0');
+  commit(root, { 'src/a.ts': 'v2' }, 'change a');
+  assert.deepEqual(openFindings(root, loadConfig(root)).map((f) => f.id), ['P-2'], 'colon and plural forms are not findings; a looser matcher such as /^Review finding/ lists P-3 and P-4');
 });
 
 test('rerunAcceptance: with no tag the merge-base with main is the release, so a change made on main before the branch point is not listed', () => {

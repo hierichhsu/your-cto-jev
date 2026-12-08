@@ -171,7 +171,10 @@ test('flowIssues: test files outside every feature folder (e2e/ root, flat e2e/t
   assert.deepEqual(loose({ 'e2e/fixtures.ts': '', 'e2e/ui/edit.spec.ts': '', 'e2e/platform/smoke.spec.ts': '' }), [], 'split: only helpers in the root');
   assert.deepEqual(loose({}), [], 'no e2e/ at all');
   assert.deepEqual(loose({ 'e2e/tests/login.spec.ts': '', 'e2e/specs/cart.spec.ts': '', 'e2e/fixtures/app/src/util.test.ts': '', 'e2e/ui/deep/edit.spec.ts': '', 'e2e/.output/trace.spec.ts': '', 'e2e/node_modules/a.spec.js': '', 'e2e/helpers/page.ts': '' }),
-    ["e2e/: 2 test files not in a feature folder (specs/cart.spec.ts, tests/login.spec.ts): ask in the run's final report menu, never mid-run, whether to split them into e2e/<feature slug>/"], 'a flat folder one level down is flagged; deeper trees, feature folders, dot folders, node_modules and helpers are not');
+    ["e2e/: 2 test files not in a feature folder (specs/cart.spec.ts, tests/login.spec.ts): ask in the run's final report menu, never mid-run, whether to split them into e2e/<feature slug>/"], 'a spec in a folder under e2e/ is flagged; feature folders, dot folders, node_modules, fixtures and helpers are not');
+  assert.deepEqual(loose({ 'e2e/tests/auth/login.spec.ts': '' }), ["e2e/: 1 test file not in a feature folder (tests/auth/login.spec.ts): ask in the run's final report menu, never mid-run, whether to split them into e2e/<feature slug>/"], 'a spec two folders down is flagged');
+  assert.match(loose({ 'e2e/UI/edit.spec.ts': '' }).join('\n'), /\(UI\/edit\.spec\.ts\)/, 'e2e/UI/ is not the folder of feature ui: a wave runs e2e/ui/, so it is reported for the rename');
+  assert.deepEqual(loose({ 'e2e/tests/fixtures/x.spec.ts': '' }), [], 'a fixtures folder is skipped at any depth');
   assert.deepEqual(loose({ 'e2e/ui-list.spec.ts': '', '.cto.json': '{"e2e_folders": false}' }), [], 'the user chose to keep them flat');
   const split = (box: string, text = 'Split the end-to-end tests into feature folders') => ({ 'e2e/ui-list.spec.ts': '', [`${F}/platform/TASKS.md`]: `- [${box}] PLAT-1 ${text} (seq) (files: e2e/, playwright.config.ts)\n` });
   assert.deepEqual(loose(split(' ')), [], 'the user said yes and the split task is open: not asked again');

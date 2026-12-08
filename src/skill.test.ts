@@ -21,8 +21,6 @@ test('cto-jev docs checks docs/cto_jev/ for alignment: five rule checks, a zero-
   const docs = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev docs'), FLOW_SKILL_TEXT.indexOf('## cto-jev decision'));
   for (const s of ['five rule-based checks', 'Second, the alignment checks on `docs/cto_jev/` itself', 'Never act before the user answers', 'handle every item `cto docs` listed, without waiting for the user', 'subagent_type: "cto-reviewer"', 'the same rule written in two docs (name the doc that owns it)', 'docs that contradict each other', 'docs that disagree with the code', 'SPEC behavior with no test', 'Also run `cto tests`', 'P1 is fixed now', 'text starts `Review finding (docs):`', 'spans features or sits in PRODUCT, ARCHITECTURE, INDEX or README', 'Write one REVIEW.md entry in each feature that got a fix or a task', 'except an edit to a sign-off doc (CONCEPT, PRODUCT or ARCHITECTURE)']) assert.ok(docs.includes(s), s);
   for (const s of ['Severity of a `cto docs` rule finding: P2 by default, P1 when the doc it sits in tells an agent something false that would lead it to wrong work', 'None of the five rules is P1 by itself']) assert.ok(docs.includes(s), s);
-  // CONCEPT: P1 fixed now, every P2 and P3 a task; no direct-fix exception
-  assert.ok(!docs.includes('is made directly') && !docs.includes('one-line doc correction'), 'no direct-fix exception');
   assert.ok(docs.indexOf('Severity of a `cto docs` rule finding') >= 0 && docs.indexOf('Every P2 and P3 becomes a task') >= 0 && docs.indexOf('Severity of a `cto docs` rule finding') < docs.indexOf('Every P2 and P3 becomes a task'), 'severity rule comes before the task routing');
   const readme = readFileSync(join(import.meta.dirname, '..', 'README.md'), 'utf8');
   assert.ok(readme.indexOf('P1, fixed now') >= 0 && readme.indexOf('a P2 or P3 becomes a task') > readme.indexOf('P1, fixed now'), 'README says the same as the skill about severity and tasks');
@@ -63,7 +61,8 @@ test('findings below P1 wait for a per-feature cleanup wave, and what its review
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
   const rules = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## Review findings'), FLOW_SKILL_TEXT.indexOf('## cto-jev release'));
   assert.ok(work.includes('wait while their feature has any other Ready task you would dispatch') && work.includes('Review finding (wave <ids>):'), 'work defers and marks finding tasks');
-  for (const s of ['batched, not chained', 'one review over the whole cleanup and one commit', 'does not become a task', 'Left for the user:', 'parked tasks, finding tasks and tasks blocked on a finding task do not count', 'in any wording']) assert.ok(rules.includes(s), s);
+  for (const s of ['batched, not chained', 'one review over the whole cleanup and one commit', 'does not become a task', 'Left for the user:', 'parked tasks, finding tasks and tasks blocked on a finding task do not count', 'and that marker is the only test', 'put in front of its text', 'This rule covers findings below P1 only']) assert.ok(rules.includes(s), s);
+  assert.ok(!rules.includes('in any wording'), 'the marker is the only definition of a finding task');
   assert.ok(!rules.includes('no other open task'), 'a parked task or a second finding task never holds the cleanup back');
   assert.ok(work.includes('in English whatever language'), 'one fixed marker to recognise finding tasks by');
   assert.ok(work.includes("A cleanup wave's review is the exception: its P2s and P3s become no task"), 'step 5 does not file cleanup findings as tasks');
@@ -412,4 +411,19 @@ test('release: open P2/P3 findings of the covered features run as one cleanup wa
   assert.ok(FLOW_SKILL_TEXT.includes("no non-finding tasks join it (except the release's cleanup wave, which takes the open findings of every feature it covers"), 'the work rule names the exception, so the two rules agree');
   assert.ok(step3.includes('writes what is below P1 into REVIEW.md under `Left for the user:`, never as new tasks'), 'the cleanup review does not chain');
   assert.ok(!step3.includes('stay as tasks for after the release') && !step3.includes('which P2 should move up'), 'the old rule is gone');
+});
+
+test('finding tasks: prototype holds back every finding task not marked (P1); step 5 counts P3; the work stop reports name Left for the user; merged PRs are listed with a limit', () => {
+  const t = FLOW_SKILL_TEXT;
+  const stage = t.slice(t.indexOf('## Stage'), t.indexOf('## cto-jev work'));
+  assert.ok(stage.includes('never dispatch a finding task (as defined under "Review findings") marked other than `(P1)`, unmarked ones included'), 'prototype dispatches no finding task below P1, unmarked included');
+  assert.ok(!stage.includes('marked `(P2)` or `(P3)`'), 'the old P2/P3-only hold-back is gone');
+  const work = t.slice(t.indexOf('## cto-jev work'), t.indexOf('### cto-jev work all'));
+  const all = t.slice(t.indexOf('### cto-jev work all'), t.indexOf('## Review findings'));
+  assert.ok(work.includes('how many P1/P2/P3'), 'step 5 REVIEW.md entry counts P3 too');
+  assert.ok(work.includes('the `Left for the user:` items of this run\'s REVIEW.md entries'), 'work stop report names the Left for the user items');
+  assert.ok(all.includes('the `Left for the user:` items of this run\'s REVIEW.md entries'), 'work all stop report names the Left for the user items');
+  assert.ok(t.includes('(`gh pr list --state merged --limit 200 --json headRefName,headRefOid`)'), 'merged PR list has a limit wide enough for a busy repo');
+  assert.ok(!t.includes('`gh pr list --state merged --json'), 'the limitless merged PR list is gone');
+  assert.ok(t.includes('This rule covers findings below P1 only') && t.includes('`Review finding (wave <ids>):` put in front of its text'), 'the marker is the only definition, and the rule covers findings below P1 only');
 });

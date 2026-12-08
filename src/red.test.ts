@@ -316,6 +316,33 @@ test('cto red: a TAP "not ok" line stays in the output when a long stack follows
   assert.ok(r.lines.slice(1).some((l) => l === 'not ok 1 - target'), 'the failing line is kept beside the tail');
 });
 
+test('cto red: a long stdout line with no break does not cost stderr its first line', async () => {
+  // The stdout line empties its window; the stderr line comes after it and must keep its own window.
+  const root = repo({}, `node -e "process.stdout.write('x'.repeat(40000)); setTimeout(() => { process.stderr.write('stderr first\\\\n'); process.stdout.write('\\\\nend\\\\n'); process.exitCode = 1 }, 200)"`);
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  assert.match(r.lines[0], /red_control_failed/);
+  assert.ok(r.lines.includes('stderr first'), `stderr line kept: ${r.lines.slice(1).join('\n').slice(0, 300)}`);
+  assert.ok(r.lines.includes('end'), 'stdout tail kept');
+});
+
+test('cto red: stderr and stdout lines keep the order they were written in, so an early warning does not push out the last line', async () => {
+  const root = repo({}, `node -e "process.stderr.write('early warning\\\\n'); setTimeout(() => { for (let i = 0; i < 50; i++) console.log('line ' + i); process.exitCode = 1 }, 200)"`);
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  assert.match(r.lines[0], /red_control_failed/);
+  assert.equal(r.lines.at(-1), 'line 49', `last line: ${r.lines.slice(-3).join(' | ')}`);
+});
+
+test('cto red: a suite with many passing lines shows its failing line and none of the passing ones', async () => {
+  const root = repo({}, `node -e "for (let i = 1; i <= 150; i++) console.log('ok ' + i + ' - pass'); console.log('not ok 151 - target'); for (let i = 0; i < 60; i++) console.log('    at frame ' + i); process.exitCode = 1"`);
+  prove(root);
+  const r = await red(root, 'P-1', RUN);
+  assert.match(r.lines[0], /red_control_failed/);
+  assert.ok(r.lines.includes('not ok 151 - target'), 'the failing line is kept');
+  assert.equal(r.lines.filter((l) => /^ok \d+ - pass$/.test(l)).length, 0, `no passing line is shown: ${r.lines.length} lines`);
+});
+
 test('cto red: a failure line written after the command has exited, through a process it started, is still in the output', async () => {
   // The command exits at once, but a detached process it started keeps the pipe open and writes its line 300 ms later.
   const root = repo({}, `node -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => console.log(\\"not ok 1 - late\\"), 300)'], { stdio: 'inherit', detached: true }).unref(); process.exitCode = 1"`);

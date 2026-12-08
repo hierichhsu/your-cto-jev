@@ -26,9 +26,12 @@ export interface Task {
 
 const ID = /^([A-Z][A-Z0-9]*-\d+(?:\.\d+)*)\b\s*/;
 // A code span is matched first so a tag quoted in one is left alone; a tag value may hold one level of parens (`(tabs)`) and backticked paths.
-const CODE_OR_TAG = /(`[^`]*`)|\s*\((after|files):\s*((?:[^()`]|`[^`]*`|`(?![^`]*`)|\([^()]*\))*)\)/g; // a lone backtick only when no closing one follows: otherwise `a` could match two ways and backtrack exponentially
-const PRIORITY = /\s*\((P[123])\)/;
-const SEQ = /\s*\(seq\)/;
+// A span inside a tag value does not cross `)`, so a stray backtick cannot pair with one in the next tag. A lone backtick
+// only when no such span follows: the two are exclusive, so the match cannot backtrack exponentially.
+// `(?<!\s)` lets a run of spaces be tried once, at its start: without it a line of 20k spaces costs quadratic time.
+const CODE_OR_TAG = /(`[^`]*`)|(?<!\s)\s*\((after|files):\s*((?:[^()`]|`[^`)]*`|`(?![^`)]*`)|\([^()]*\))*)\)/g;
+const PRIORITY = /(?<!\s)\s*\((P[123])\)/;
+const SEQ = /(?<!\s)\s*\(seq\)/;
 const list = (s: string) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
 
 /** Parses one TASKS.md. Items without an id are skipped (they are not tasks the flow can track). */
@@ -66,7 +69,9 @@ export function parseTasks(text: string, feature: string, file: string): Task[] 
     const text = m[3].slice(idm[0].length)
       .replace(CODE_OR_TAG, (s, code, kind, v) => {
         if (code) return code;
-        (kind === 'after' ? after : files).push(...list(v.replace(/`([^`]*)`/g, '$1'))); // a lone backtick stays a character
+        // Per item, after the comma split: paired backticks go, and so does a lone one at either end (a span around the
+        // whole list, `a.ts, b.ts`); a lone backtick inside a path stays a character.
+        (kind === 'after' ? after : files).push(...list(v).map((x) => x.replace(/`([^`]*)`/g, '$1').replace(/^`|`$/g, '')));
         return '';
       })
       // Odd parts of the split are inline code: a tag quoted there ("quotes `(seq)`") is text, not a tag.

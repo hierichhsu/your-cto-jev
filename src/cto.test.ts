@@ -11,7 +11,8 @@ import { chunkDiff, estimateTokens, filterDiff } from './diff.js';
 import { agentPost, agentPre, gitCommit } from './hooks.js';
 import { agents } from './agents.js';
 import { applyCredentials, credentialsPath, loadCredentials, loadPrefs, saveCredentials, savePrefs } from './brain.js';
-import { displayWidth, setupUI } from './setupui.js';
+import { displayWidth } from './brief.js';
+import { setupUI } from './setupui.js';
 import { PassThrough, Writable } from 'node:stream';
 const claudePre = (i: any, e: any) => agentPre(agents.claude, agents.claude.parsePre(i), e);
 const claudePost = (i: any, e: any) => agentPost(agents.claude.parsePost(i), e);
@@ -670,16 +671,28 @@ test('the cto entry point never loads setupui (and so clack) through a static im
     '  d,',
     "} from './d.js';",
   ].join('\n')), ['a.js', 'a2.js', 'b.js', 'c.js', 'd.js']);
+  // A bare package import (`import '@clack/prompts'`, `from "@clack/prompts"`) loads the package too; `import type` loads nothing.
+  const BARE_IMPORT = /^(?:import|export)\s+(?!type\s)(?:[^;'"]*?\bfrom\s*)?['"]([^'"]+)['"]/gm;
+  const packagesOf = (src: string) => [...src.matchAll(BARE_IMPORT)].map(m => m[1]).filter(s => !s.startsWith('.'));
+  assert.deepEqual(packagesOf([
+    "import '@clack/prompts';",
+    'import { x } from "@clack/core";',
+    "import type { Y } from '@clack/prompts';",
+    "import { a } from './a.js';",
+  ].join('\n')), ['@clack/prompts', '@clack/core']);
   const seen = new Set<string>();
+  const packages = new Set<string>();
   const walk = (file: string) => {
     if (seen.has(file)) return;
     seen.add(file);
     const src = readFileSync(join(import.meta.dirname, file), 'utf8');
+    for (const p of packagesOf(src)) packages.add(p);
     for (const f of importsOf(src)) walk(f);
   };
   walk('index.js');
   assert.ok(seen.has('brief.js'), 'the walk reached brief.js');
   assert.ok(!seen.has('setupui.js'), [...seen].join(', '));
+  assert.ok(![...packages].some(p => p.startsWith('@clack/')), [...packages].join(', '));
 });
 
 test('done check: parses the current turn from the transcript, gates on code edits, blocks once, never loops', async () => {
@@ -1557,6 +1570,17 @@ test('conflicts: other hooks on cto events, guidance that undoes a rule, and ski
   const text = conflictLines(root, ['claude'], 'en', home).join('\n');
   assert.match(text, /Other things steering the agents here/);
   assert.match(text, /installed in both/);
+});
+
+test('isDropped: a marker quoted in inline code is text, so the stop hook and cto docs judge a ticked task the same way', async () => {
+  const { droppedUnreported, isDropped } = await import('./turn.js');
+  const ticked = (text: string) => ({ file: 'docs/cto_jev/features/a/TASKS.md', text, children: [] });
+  const quoted = ticked('A-1 quotes `(dropped: no)` in its text');
+  assert.equal(isDropped(quoted), false, 'the quoted marker is not a drop');
+  assert.deepEqual(droppedUnreported([quoted], 'Done.'), [], 'so the stop hook asks for no report');
+  const real = ticked('A-1 retired (dropped: not needed)');
+  assert.equal(isDropped(real), true, 'a marker outside code is a drop');
+  assert.equal(droppedUnreported([real], 'Done.').length, 1, 'and an unreported drop is still caught');
 });
 
 test('cto log lists answered decisions with the state Jev saw; cto report turns one into a calibration case', async () => {
