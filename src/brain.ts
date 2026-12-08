@@ -60,6 +60,8 @@ export interface Brain {
   review_start?: Record<string, { hash: string; at: number; prompt: string; promptHash?: string }[]>;
   /** `cto red` proofs: key `<feature>:<task id>`, when the new test failed on the old code and passed on the new. */
   red?: Record<string, { at: number }>;
+  /** Each time turn-guard reminded a turn that ran long (ms). Newest TURN_WARNINGS_KEPT kept; written by recordTurnWarning only. */
+  turn_warnings?: number[];
 }
 
 export interface Review { at: number; sessionId?: string; diffHash: string; text: string; prompt?: string }
@@ -340,7 +342,17 @@ function takeOver(lock: string, afterRename?: (aside: string) => void): void {
 export function saveKeeping(root: string, brain: Brain): void {
   withBrainLock(root, () => {
     const fresh = loadBrain(root);
-    saveBrain(root, { ...brain, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red });
+    saveBrain(root, { ...brain, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
+  });
+}
+
+export const TURN_WARNINGS_KEPT = 500;
+/** Records a turn-guard reminder under the lock, on a fresh read, so a hook holding an older brain cannot drop it. */
+export function recordTurnWarning(root: string, at = Date.now()): void {
+  withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    const kept = [...(brain.turn_warnings ?? []), at].sort((a, b) => a - b).slice(-TURN_WARNINGS_KEPT);
+    saveBrain(root, { ...brain, turn_warnings: kept });
   });
 }
 

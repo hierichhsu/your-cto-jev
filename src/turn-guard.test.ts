@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { agents } from './agents.js';
 import { agentPre, agentPrompt, agentStop } from './hooks.js';
+import { loadBrain, recordTurnWarning, saveKeeping } from './brain.js';
 
 process.env.CTO_NO_UPDATE_CHECK = '1';
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or write the user's real keys and prefs
@@ -92,4 +93,52 @@ test('turn-guard: limits come from .cto.json, 0 turns one off; without a transcr
   clock += 25 * MIN;
   const timeOnly = await agentPre(agents.claude, { sessionId: 'T', cwd: root, command: 'ls' }, env);
   assert.match(JSON.parse(timeOnly.stdout!).hookSpecificOutput.additionalContext, /25 分鐘、\? 次工具呼叫/, 'no transcript: time alone');
+});
+
+test('turn-guard: a reminder is written to turn_warnings once per turn', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-turn-'));
+  let clock = 1_000_000;
+  const env = { root, lang: 'en' as const, now: () => clock };
+  const pre = () => agentPre(agents.claude, { sessionId: 'S', cwd: root, command: 'ls' }, env);
+  await agentPrompt({ sessionId: 'S', cwd: root, prompt: 'go' }, env);
+  await pre(); // provider notice
+  clock += 25 * MIN;
+  const out = await pre();
+  assert.match(JSON.parse(out.stdout!).hookSpecificOutput.additionalContext, /This turn has run 25 min/, 'the reminder fired');
+  assert.deepEqual(loadBrain(root).turn_warnings, [clock]);
+  assert.deepEqual(await pre(), { code: 0, stderr: [] }, 'once per turn');
+  assert.deepEqual(loadBrain(root).turn_warnings, [clock], 'no second entry for the same turn');
+});
+
+test('turn-guard: turn_warnings keeps the newest 500; a reminder past 500 drops the oldest', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-turn-'));
+  for (let i = 1; i <= 500; i++) recordTurnWarning(root, i);
+  assert.equal(loadBrain(root).turn_warnings?.length, 500, 'seeded with 500');
+  let clock = 1_000_000;
+  const env = { root, lang: 'en' as const, now: () => clock };
+  const pre = () => agentPre(agents.claude, { sessionId: 'S', cwd: root, command: 'ls' }, env);
+  await agentPrompt({ sessionId: 'S', cwd: root, prompt: 'go' }, env);
+  await pre(); // provider notice
+  clock += 25 * MIN;
+  const out = await pre();
+  assert.match(JSON.parse(out.stdout!).hookSpecificOutput.additionalContext, /This turn has run 25 min/, 'the reminder fired');
+  const kept = loadBrain(root).turn_warnings!;
+  assert.equal(kept.length, 500);
+  assert.equal(kept[0], 2, 'the oldest entry (1) is dropped');
+  assert.equal(kept.at(-1), clock);
+});
+
+test("turn-guard: a reminder is kept when another hook saves a brain read before it", async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-turn-'));
+  let clock = 1_000_000;
+  const env = { root, lang: 'en' as const, now: () => clock };
+  const pre = () => agentPre(agents.claude, { sessionId: 'S', cwd: root, command: 'ls' }, env);
+  await agentPrompt({ sessionId: 'S', cwd: root, prompt: 'go' }, env);
+  await pre(); // provider notice
+  const stale = loadBrain(root); // another hook's read, taken before the reminder
+  clock += 25 * MIN;
+  const out = await pre();
+  assert.match(JSON.parse(out.stdout!).hookSpecificOutput.additionalContext, /This turn has run 25 min/, 'the reminder fired');
+  saveKeeping(root, stale);
+  assert.deepEqual(loadBrain(root).turn_warnings, [clock]);
 });

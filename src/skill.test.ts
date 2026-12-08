@@ -427,3 +427,16 @@ test('finding tasks: prototype holds back every finding task not marked (P1); st
   assert.ok(!t.includes('`gh pr list --state merged --json'), 'the limitless merged PR list is gone');
   assert.ok(t.includes('This rule covers findings below P1 only') && t.includes('`Review finding (wave <ids>):` put in front of its text'), 'the marker is the only definition, and the rule covers findings below P1 only');
 });
+
+test('review rounds: work step 5, the feature and docs reviews and the release review each write one Round line under their REVIEW.md entry; the release report pastes the Flow section', () => {
+  const line = 'Each review round writes one line `- Round <n>: P1 <a>, P2 <b>, P3 <c>` under';
+  assert.equal(FLOW_SKILL_TEXT.split(line).length - 1, 4, 'four places say it: work step 5, feature step 5, cto-jev docs step 5, release step 4');
+  const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('## Review findings'));
+  const docs = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev docs'), FLOW_SKILL_TEXT.indexOf('## cto-jev decision'));
+  const release = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev release'), FLOW_SKILL_TEXT.indexOf('## cto-jev docs'));
+  assert.ok(work.includes('what was contested or escalated. ' + line + ' that entry. A note may follow the numbers.'), 'work step 5 writes the Round line under its entry');
+  assert.ok(FLOW_SKILL_TEXT.includes('"docs", counts, what was contested or escalated. ' + line + ' that entry. A note may follow the numbers.'), 'feature step 5 writes the Round line under the docs entry');
+  assert.ok(docs.includes('Write one REVIEW.md entry in each feature that got a fix or a task, listing them. ' + line + ' its entry. A note may follow the numbers.'), 'cto-jev docs step 5 writes the Round line under its entry');
+  assert.ok(release.includes('Append one REVIEW.md entry per feature released') && release.indexOf(line) > release.indexOf('Append one REVIEW.md entry per feature released'), 'release review writes the Round line under the release entry');
+  assert.ok(release.includes('**Stop:** before the merge, with the P1/P2/P3 lists in front of the user. The release report pastes the Flow section that `cto tests` prints.'), 'release report pastes the Flow section');
+});

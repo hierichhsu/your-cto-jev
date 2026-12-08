@@ -13,7 +13,7 @@ import { shellRemoves, shellWrites } from './shellwrites.js';
 import { isCodeFile as isCountedCode } from './tests.js';
 import { afterEdit, guardVerdict, powershellHitsSignoffDoc, protectedText, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
-import { DECISIONS_KEPT, DECISION_STATE_CHARS, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
+import { DECISIONS_KEPT, DECISION_STATE_CHARS, freshErrors, loadBrain, loadConfig, recordTurnWarning, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
 import { chunkDiff, filterDiff, pool, splitFiles } from './diff.js';
 import { personaDict, t, type Lang } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
@@ -1237,7 +1237,7 @@ export async function agentPre(agent: Agent, input: PreInput, { root, lang, now 
   const turnKey = input.sessionId ?? '';
   const at = (now ?? Date.now)();
   // Claimed before the Jev wait, so a parallel command in the same message finds the turn already warned.
-  const long = longTurn(brain, input, cfg, lang, at);
+  const long = longTurn(root, brain, input, cfg, lang, at);
   if (long) saveKeeping(root, brain);
   const kept = brain.turn_base?.[turnKey];
   // A turn interrupted without a stop event leaves its base behind; one older than TURN_BASE_TTL_MS belongs to it.
@@ -1325,7 +1325,7 @@ function recordTurnStart(input: PromptInput, { root, now }: Env) {
 }
 
 /** Once per turn: the reminder lines when this turn is past a limit, else undefined. Marks the turn warned. */
-function longTurn(brain: Brain, input: PreInput, cfg: CtoConfig, lang: Lang, at: number): { agent: string; user: string } | undefined {
+function longTurn(root: string, brain: Brain, input: PreInput, cfg: CtoConfig, lang: Lang, at: number): { agent: string; user: string } | undefined {
   // A sub-agent's command shares the parent's session: the reminder is for the main agent, so a sub-agent never uses it up.
   const turn = input.sessionId && !input.subagent ? brain.turn_start?.[input.sessionId] : undefined;
   if (!turn || turn.warned) return undefined;
@@ -1335,6 +1335,7 @@ function longTurn(brain: Brain, input: PreInput, cfg: CtoConfig, lang: Lang, at:
   const over = (v: number | undefined, limit: number) => limit > 0 && v !== undefined && v > limit;
   if (!over(minutes, lim.minutes) && !over(counts?.tools, lim.tool_calls) && !over(counts?.agents, lim.agents)) return undefined;
   turn.warned = true;
+  recordTurnWarning(root, at); // on disk now: the caller's saveKeeping re-reads it, so its older brain copy does not drop it
   const v = { minutes, tools: counts?.tools ?? '?', agents: counts?.agents ?? '?' };
   return { agent: t(lang, 'turn_long_agent', v), user: t(lang, 'turn_long_user', v) };
 }
