@@ -361,3 +361,65 @@ test('runTests: the acceptance section is not printed when nothing needs a re-ru
   assert.ok(!out.join('\n').includes('Open review findings'), 'no open finding: no cleanup section');
   assert.ok(out.some((l) => l.includes('Test screen')), 'the rest of the output is unchanged');
 });
+
+// A commit dated at noon of `day`, so the tag's date (%cs) does not depend on when the test runs.
+const commitOn = (root: string, day: string, files: Record<string, string>, msg: string) => {
+  writeFiles(root, files);
+  git(root, 'add', '-A');
+  execFileSync('git', [...GIT_ID, 'commit', '-q', '-m', msg], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: `${day}T12:00:00`, GIT_AUTHOR_DATE: `${day}T12:00:00` } });
+};
+/** Tag v1.0.0 on 2026-12-08, a non-version tag after it (the lookup must skip it), and `reviews` as the chart feature's REVIEW.md. */
+function flowRepo(reviews: string): string {
+  const root = mkdtempSync(join(tmpdir(), 'cto-flow-'));
+  git(root, 'init', '-q');
+  git(root, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  commitOn(root, '2026-12-08', { 'src/a.ts': 'v1' }, 'release');
+  git(root, 'tag', 'v1.0.0');
+  commitOn(root, '2026-12-20', { 'src/a.ts': 'v2' }, 'later');
+  git(root, 'tag', 'deploy-2026-12-20');
+  writeFiles(root, { 'docs/cto_jev/features/chart/REVIEW.md': reviews });
+  return root;
+}
+
+test('runTests: the Flow section compares this release with the one before; a rise of 1.5x or more is marked worse', async () => {
+  const root = flowRepo([
+    '## 2026-11-01 wave A', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-11-02 wave B', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-11-03 wave C', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-12-09 wave D', '- Round 1: P1 1, P2 1, P3 0', '',
+    '## 2026-12-10 wave E', '- Round 1: P1 1, P2 0, P3 0', '',
+  ].join('\n'));
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  const out = await runTests(root, 'en');
+  const at = out.indexOf('Flow since v1.0.0 (before: up to v1.0.0)');
+  assert.ok(at >= 0, 'title names the last v* tag (the deploy- tag after it is skipped) and has no previous tag');
+  assert.equal(out[at + 1], '  rounds/review  1.0  (before 1.0)');
+  assert.equal(out[at + 2], '  P1/review  1.0  (before 0.0)  <- worse', 'P1 rose from 0.0 to 1.0: worse');
+  assert.equal(out[at + 3], '  P2+P3/review  0.5  (before 1.0)', 'compared on raw values: 0.5 against 1.0 is not worse');
+  assert.equal(out[at + 4], '  left/review  0.0  (before 0.0)');
+  assert.equal(out[at + 5], '  long turns/review  0.0  (before n/a)', 'no turn warnings recorded: the previous period is not covered');
+  assert.equal(out.length, at + 6, 'the Flow section is the last part of the output');
+});
+
+test('runTests: with fewer than 3 reviews before, the Flow title says too few and the rows carry no comparison', async () => {
+  const root = flowRepo([
+    '## 2026-11-01 wave A', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-11-02 wave B', '- Round 1: P1 0, P2 1, P3 0', '',
+    '## 2026-12-09 wave D', '- Round 1: P1 1, P2 1, P3 0', '',
+  ].join('\n'));
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  const out = await runTests(root, 'en');
+  const at = out.findIndex((l) => l.startsWith('Flow since v1.0.0 (before: up to v1.0.0)'));
+  assert.ok(at >= 0 && out[at].endsWith(': too few reviews before to compare'), out[at]);
+  for (const row of out.slice(at + 1, at + 6)) {
+    assert.ok(!row.includes('(before') && !row.includes('<- worse'), `no comparison on: ${row}`);
+  }
+  assert.equal(out[at + 2], '  P1/review  1.0');
+});
+
+test('runTests: no Flow section without docs/cto_jev/', async () => {
+  const root = gitRepo({ 'src/a.ts': 'v1' });
+  git(root, 'tag', 'v1.0.0');
+  globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
+  assert.ok(!(await runTests(root, 'en')).some((l) => l.startsWith('Flow')), 'the flow is not used here');
+});

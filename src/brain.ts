@@ -60,7 +60,7 @@ export interface Brain {
   review_start?: Record<string, { hash: string; at: number; prompt: string; promptHash?: string }[]>;
   /** `cto red` proofs: key `<feature>:<task id>`, when the new test failed on the old code and passed on the new. */
   red?: Record<string, { at: number }>;
-  /** Each time turn-guard reminded a turn that ran long (ms). Newest TURN_WARNINGS_KEPT kept; written by recordTurnWarning only. */
+  /** Each time turn-guard reminded a turn that ran long (ms). Newest TURN_WARNINGS_KEPT kept; written by claimTurnWarning only. */
   turn_warnings?: number[];
 }
 
@@ -342,7 +342,12 @@ function takeOver(lock: string, afterRename?: (aside: string) => void): void {
 export function saveKeeping(root: string, brain: Brain): void {
   withBrainLock(root, () => {
     const fresh = loadBrain(root);
-    saveBrain(root, { ...brain, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
+    // A reminder claimed on disk for this same turn (same start) stays claimed: this copy may have been read before the claim.
+    const turn_start = { ...brain.turn_start };
+    for (const [sid, t] of Object.entries(fresh.turn_start ?? {})) {
+      if (t.warned && turn_start[sid]?.at === t.at) turn_start[sid] = { ...turn_start[sid], warned: true };
+    }
+    saveBrain(root, { ...brain, turn_start, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
   });
 }
 

@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { freshErrors, loadBrain, loadConfig } from './brain.js';
+import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
 import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
+import { flowMetrics, type Key, METRIC_KEYS, METRIC_NAMES, periods } from './metrics.js';
 import { isCodeFile, isTestFile, parsePlan } from './tests.js';
 import { BOX, isManualAccept } from './turn.js';
 
@@ -232,6 +233,23 @@ export function lessonLines(l: Lesson, now: number): string[] {
   ];
 }
 
+/**
+ * The Flow line under Flow issues. Empty without docs/cto_jev/, when the metrics cannot be read, or when this period has
+ * no review and no long turn. A period with no reviews shows `-` for every average.
+ */
+export function flowLine(root: string, brain: Brain, now: number): string {
+  if (!existsSync(join(root, FLOW_DIR))) return '';
+  const p = periods(root, new Date(now));
+  const m = p && flowMetrics(root, brain, new Date(now));
+  if (!p || !m) return '';
+  const warnings = (Array.isArray(brain.turn_warnings) ? brain.turn_warnings : []).filter((t) => typeof t === 'number');
+  const turns = warnings.filter((t) => t > (p.current.loMs ?? -Infinity) && t <= (p.current.hiMs ?? Infinity)).length;
+  if (!m.current.reviews && !turns) return '';
+  const avg = (k: Key) => m.current.avg[k]?.toFixed(1) ?? '-';
+  const label = m.tag ? `since ${m.tag}` : 'last 14 days';
+  return `Flow ${label}   ${[`${m.current.reviews} reviews`, ...METRIC_KEYS.map((k) => `${avg(k)} ${METRIC_NAMES[k]}`)].join(' · ')}`;
+}
+
 export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string[] {
   const cfg = loadConfig(root);
   const brain = loadBrain(root);
@@ -247,6 +265,8 @@ export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string
   if (cfg.stage === 'prototype') L.push('Stage         prototype: get the main path running for the user; tests stay light; P2/P3 review findings wait for build, even when listed Ready (see Stage in the cto-jev skill)');
   L.push(...testsLines(root, cfg.stage === 'prototype', cfg.test_plan, lang));
   L.push(...flowLines(root, lang));
+  const flow = flowLine(root, brain, now);
+  if (flow) L.push('', flow);
   const plans = openPlanItems(root);
   if (plans.length) {
     const total = plans.reduce((n, p) => n + p.items.length, 0);

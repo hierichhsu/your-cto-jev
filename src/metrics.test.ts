@@ -139,11 +139,11 @@ test('no tags: the last 14 days against the 14 before, by calendar day', () => {
   assert.equal(m.previous.reviews, 2);
 });
 
-/** Four reviews before, ten after, in the no-tag windows; each row is [rounds, P1, P2+P3]. */
+/** Reviews before, then after, in the no-tag windows (after wraps over the 14 days); each row is [rounds, P1, P2+P3]. */
 function flowFor(prev: [number, number, number][], cur: [number, number, number][]) {
   const rows = [
     ...prev.map((r, i) => [`2026-12-0${i + 1}`, r] as const),
-    ...cur.map((r, i) => [`2026-12-${String(7 + i).padStart(2, '0')}`, r] as const),
+    ...cur.map((r, i) => [`2026-12-${String(7 + (i % 14)).padStart(2, '0')}`, r] as const),
   ];
   const text = rows.map(([d, [n, p1, p23]], i) => entry(`${d} · ${i}`, rounds(n, p1, p23))).join('');
   const root = repo([{ at: '2026-12-01T12:00:00 +0000', files: { [RV]: text } }]);
@@ -160,6 +160,25 @@ test('averages and worse: a rise of 1.5x or more on the raw average is worse; a 
 
   const up = flowFor([[2, 0, 2], [2, 0, 2], [2, 0, 2], [2, 0, 2]], Array(10).fill([3, 0, 0]));
   assert.deepEqual(up.worse, { rounds: true, p1: false, p23: false, left: false, longTurns: false }, '3.0 rounds vs 2.0 is worse; P2+P3 0 is not');
+});
+
+test('unrounded: P2+P3 2.0 before and 2.96 after is not worse, though it prints 3.0', () => {
+  const m = flowFor([[2, 0, 2], [2, 0, 2], [2, 0, 2], [2, 0, 2]], [...Array(24).fill([2, 0, 3]), [2, 0, 2]] as [number, number, number][]);
+  assert.equal(m.current.reviews, 25);
+  assert.equal(m.current.avg.p23, 2.96);
+  assert.equal(m.previous.avg.p23, 2);
+  assert.equal(m.worse.p23, false, '2.96 is below 1.5 x 2.0 = 3.0 when compared raw');
+});
+
+test('exactly 3 earlier reviews is comparable: the same rise is worse, the same level is not', () => {
+  const m = flowFor([[2, 0, 2], [2, 0, 2], [2, 0, 2]], Array(10).fill([3, 0, 3]));
+  assert.equal(m.previous.reviews, 3);
+  assert.equal(m.comparable, true);
+  assert.deepEqual(m.worse, { rounds: true, p1: false, p23: true, left: false, longTurns: false });
+
+  const same = flowFor([[2, 0, 2], [2, 0, 2], [2, 0, 2]], Array(10).fill([2, 0, 2]));
+  assert.equal(same.comparable, true);
+  assert.deepEqual(Object.values(same.worse), [false, false, false, false, false]);
 });
 
 test('from zero: P2+P3 going above zero is worse, rounds from zero is not', () => {

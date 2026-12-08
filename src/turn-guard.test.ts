@@ -143,6 +143,23 @@ test("turn-guard: a reminder is kept when another hook saves a brain read before
   assert.deepEqual(loadBrain(root).turn_warnings, [clock]);
 });
 
+test('turn-guard: a hook that saves a brain read before the reminder keeps the warned mark, so a later command in the turn is not reminded again', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-turn-'));
+  let clock = 1_000_000;
+  const env = { root, lang: 'en' as const, now: () => clock };
+  const pre = () => agentPre(agents.claude, { sessionId: 'S', cwd: root, command: 'ls' }, env);
+  await agentPrompt({ sessionId: 'S', cwd: root, prompt: 'go' }, env);
+  await pre(); // provider notice
+  const hookA = loadBrain(root); // read before the limit, saved after the reminder
+  clock += 25 * MIN;
+  const out = await pre(); // hook B claims the turn and warns
+  assert.match(JSON.parse(out.stdout!).hookSpecificOutput.additionalContext, /This turn has run 25 min/, 'the reminder fired');
+  saveKeeping(root, hookA);
+  assert.equal(loadBrain(root).turn_start?.S?.warned, true, 'the warned mark on disk survives hook A\'s save');
+  assert.deepEqual(await pre(), { code: 0, stderr: [] }, 'a later command in the same turn is not reminded again');
+  assert.deepEqual(loadBrain(root).turn_warnings, [clock], 'one entry for the turn');
+});
+
 test('turn-guard: two parallel hooks that both loaded the brain before either saved record one warning and show it once', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cto-turn-'));
   let clock = 1_000_000;
