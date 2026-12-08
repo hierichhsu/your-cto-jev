@@ -442,8 +442,12 @@ test('runTests: the zh-TW Flow title names the before part in Chinese', async ()
   ].join('\n'));
   globalThis.fetch = (async () => { throw new Error('offline'); }) as any;
   const out = await runTests(root, 'zh-TW');
-  assert.ok(out.includes('Flow 自 v1.0.0 起 (前一段：v1.0.0 之前)'), out.join('\n'));
-  assert.ok(!out.some((l) => l.startsWith('Flow') && l.includes('before')), 'no English before in the zh title');
+  const at = out.indexOf('Flow 自 v1.0.0 起 (前一段：v1.0.0 之前)');
+  assert.ok(at >= 0, out.join('\n'));
+  const rows = out.slice(at + 1, at + 6);
+  assert.equal(rows.length, 5, out.join('\n'));
+  for (const row of rows) assert.ok(row.includes('(前一段 ') && !row.includes('before'), `zh row without zh before: ${row}`);
+  assert.equal(rows[1], '  P1/review  1.0  (前一段 0.0)  <- 變差', 'P1 rose from 0.0 to 1.0: worse, in zh');
 });
 
 test('runTests: the zh-TW 14-day Flow title names the before part in Chinese', async () => {

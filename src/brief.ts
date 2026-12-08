@@ -5,7 +5,7 @@ import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
 import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
-import { flowMetrics, type Key, METRIC_KEYS, METRIC_NAMES } from './metrics.js';
+import { flowMetrics, type Key, METRIC_KEYS } from './metrics.js';
 import { isCodeFile, isTestFile, parsePlan } from './tests.js';
 import { BOX, isManualAccept } from './turn.js';
 
@@ -233,6 +233,8 @@ export function lessonLines(l: Lesson, now: number): string[] {
   ];
 }
 
+const SHORT: Record<Key, string> = { rounds: 'rounds', p1: 'P1', p23: 'P2+P3', left: 'left', longTurns: 'long turns' };
+
 /**
  * The Flow line under Flow issues. Empty without docs/cto_jev/, when the metrics cannot be read, or when this period has
  * no review and no long turn. A period with no reviews shows `-` for every average.
@@ -244,8 +246,8 @@ export function flowLine(root: string, brain: Brain, now: number): string {
   if (!m.current.reviews && !m.current.turns) return '';
   const avg = (k: Key) => m.current.avg[k]?.toFixed(1) ?? '-';
   const label = m.tag ? `since ${m.tag}` : 'last 14 days';
-  // Items joined with a bare dot: the SPEC's example line stays within 120 columns.
-  return `Flow ${label}   ${[`${m.current.reviews} reviews`, ...METRIC_KEYS.map((k) => `${avg(k)} ${METRIC_NAMES[k]}`)].join('·')}`;
+  // "per review" is said once; the short names keep the SPEC's example within 120 columns.
+  return `Flow ${label} · ${m.current.reviews} reviews · per review: ${METRIC_KEYS.map((k) => `${SHORT[k]} ${avg(k)}`).join(' · ')}`;
 }
 
 export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string[] {

@@ -372,6 +372,8 @@ const messages: Record<Lang, Record<string, Msg>> = {
     flow_metrics_head_days: () => 'Flow，最近 14 天 (前一段：前 14 天)',
     flow_metrics_before_up_to: (v) => `${v.tag} 之前`,
     flow_metrics_few: () => '：前一段不到 3 筆 review，無法比較',
+    flow_metrics_row: (v) => `(前一段 ${v.prev})`,
+    flow_metrics_worse: () => '<- 變差',
   },
   en: {
     reason_402: () => 'out of credits',
@@ -691,6 +693,8 @@ const messages: Record<Lang, Record<string, Msg>> = {
     flow_metrics_head_days: () => 'Flow, last 14 days (before: the 14 days before)',
     flow_metrics_before_up_to: (v) => `up to ${v.tag}`,
     flow_metrics_few: () => ': too few reviews before to compare',
+    flow_metrics_row: (v) => `(before ${v.prev})`,
+    flow_metrics_worse: () => '<- worse',
   },
 };
 

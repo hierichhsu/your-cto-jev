@@ -288,7 +288,7 @@ test('flowIssues: test_plan on, an open command-accepted task and no ## Tests in
 
 const RELEASE_AT = '2026-12-08T12:00:00 +0000';
 const REVIEWS = '## 2026-12-09 · wave X\n- Round 1: P1 1, P2 2, P3 0\n- Round 2: P1 0, P2 0, P3 1\n';
-const FLOW_LINE = 'Flow since v1.0.0   1 reviews·2.0 rounds/review·1.0 P1/review·3.0 P2+P3/review·0.0 left/review·0.0 long turns/review';
+const FLOW_LINE = 'Flow since v1.0.0 · 1 reviews · per review: rounds 2.0 · P1 1.0 · P2+P3 3.0 · left 0.0 · long turns 0.0';
 
 /** A repo whose one commit is dated `at` and tagged `tag` when given: the flow windows read both dates. */
 const datedRepo = (files: Record<string, string>, at: string, tag?: string) => {
@@ -329,15 +329,27 @@ test('brief has no Flow line without docs/cto_jev/, nor when no review and no lo
 test('brief Flow line: a long turn in this release with no review shows dashes; an unreadable REVIEW.md hides only the Flow line', () => {
   const turn = Date.parse('2026-12-09T10:00:00Z');
   const withTurn = brief(datedRepo({ [`${F}/f/TASKS.md`]: '', '.cto-brain.json': JSON.stringify({ turn_warnings: [turn] }) }, RELEASE_AT, 'v1.0.0')).join('\n');
-  assert.ok(withTurn.includes('Flow since v1.0.0   0 reviews·- rounds/review·- P1/review·- P2+P3/review·- left/review·- long turns/review'), withTurn);
+  assert.ok(withTurn.includes('Flow since v1.0.0 · 0 reviews · per review: rounds - · P1 - · P2+P3 - · left - · long turns -'), withTurn);
   const broken = brief(datedRepo({ [`${F}/f/REVIEW.md/x`]: 'x\n', 'PLAN.md': '- [ ] add retry\n' }, RELEASE_AT, 'v1.0.0')).join('\n');
   assert.doesNotMatch(broken, /^Flow (since|last)/m);
   assert.match(broken, /^Features · /m, 'the rest of the brief still prints');
 });
 
-test('brief Flow line: the SPEC example, as brief prints it, fits in 120 columns', () => {
-  const b = brief(datedRepo({ [`${F}/f/REVIEW.md`]: REVIEWS }, RELEASE_AT, 'v1.0.0')).join('\n');
-  const line = b.split('\n').find((l) => l.startsWith('Flow since v1.0.0'));
+test('brief Flow line: a wide release (v0.24.10, 12 reviews, two-digit averages, long turns) stays within 120 columns', () => {
+  // 12 reviews, each with two rounds: P2+P3 totals 166 (13.8 per review), left items 120 (10.0), 12 long turns (1.0).
+  const reviews = Array.from({ length: 12 }, (_, i) => [
+    `## 2026-12-09 · wave W${i}`,
+    '- Round 1: P1 1, P2 ' + (i < 10 ? 11 : 10) + ', P3 3',
+    '- Round 2: P1 0, P2 0, P3 0',
+    'Left for the user:',
+    ...Array.from({ length: 10 }, (_, n) => `- P2 left item ${n}`),
+    '',
+  ].join('\n')).join('\n');
+  const turn = Date.parse('2026-12-09T10:00:00Z');
+  const turns = Array.from({ length: 12 }, (_, i) => turn + i * 60_000);
+  const b = brief(datedRepo({ [`${F}/f/REVIEW.md`]: reviews, '.cto-brain.json': JSON.stringify({ turn_warnings: turns }) }, RELEASE_AT, 'v0.24.10')).join('\n');
+  const line = b.split('\n').find((l) => l.startsWith('Flow since v0.24.10'));
   assert.ok(line, b);
+  assert.equal(line, 'Flow since v0.24.10 · 12 reviews · per review: rounds 2.0 · P1 1.0 · P2+P3 13.8 · left 10.0 · long turns 1.0', b);
   assert.ok(displayWidth(line) <= 120, `${displayWidth(line)} columns: ${line}`);
 });

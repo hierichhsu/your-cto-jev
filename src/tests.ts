@@ -294,7 +294,7 @@ export function renderFlow(f: FlowMetrics | undefined, lang: Lang = 'en'): strin
     const cur = `  ${METRIC_NAMES[k]}  ${num(f.current.avg[k])}`;
     if (!f.comparable) return cur;
     const prev = f.previous.avg[k] === undefined ? 'n/a' : num(f.previous.avg[k]); // long turns of a period no warning covers
-    return `${cur}  (before ${prev})${f.worse[k] ? '  <- worse' : ''}`;
+    return `${cur}  ${tr(lang, 'flow_metrics_row', { prev })}${f.worse[k] ? `  ${tr(lang, 'flow_metrics_worse')}` : ''}`;
   });
   return [`${head}${f.comparable ? '' : tr(lang, 'flow_metrics_few')}`, ...rows];
 }

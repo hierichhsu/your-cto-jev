@@ -13,6 +13,8 @@ process.env.OPENROUTER_API_KEY = 'k';
 process.env.CTO_PROVIDER = 'openrouter';
 globalThis.fetch = (async () => new Response(JSON.stringify({ model: 'jev', answers: { destructive_command: { type: 'noul', noul: 0.1 } }, usage: { input_tokens: 1, output_tokens: 1 } }))) as any;
 
+const L = JSON.stringify;
+
 test('saveKeeping: a brain with no turn_start is saved without one', () => {
   const root = mkdtempSync(join(tmpdir(), 'cto-keep-'));
   writeFileSync(join(root, '.cto-brain.json'), L({ turn_warnings: [] }));
@@ -22,7 +24,6 @@ test('saveKeeping: a brain with no turn_start is saved without one', () => {
 });
 
 const MIN = 60_000;
-const L = JSON.stringify;
 const human = (text: string) => L({ type: 'user', message: { role: 'user', content: text } });
 const uses = (n: number, name = 'Read') => Array.from({ length: n }, (_, i) => L({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `${name}${i}`, name, input: {} }] } }));
 
