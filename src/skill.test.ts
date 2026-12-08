@@ -222,7 +222,18 @@ test('test time: sub-agents and the reviewer never run a whole suite; the review
 test('MOD-5: a dispatch prompt names what to review and the acceptance runs; it never dictates the verdict or drops changed paths', () => {
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
   assert.ok(work.includes('and the acceptance commands you ran with their results (the reviewer runs no whole suite, so it is never asked to run the verify command from `cto brief`)'), 'names the acceptance runs, not a whole-suite verify');
-  assert.ok(work.includes('never dictates the verdict and never drops a changed path'), 'no verdict, no dropped paths');
+  assert.ok(work.includes('It also follows the "Dispatch prompt" rule under "Review findings".'), 'work step 5 points at the rule');
+  const rules = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## Review findings'), FLOW_SKILL_TEXT.indexOf('## cto-jev release'));
+  assert.ok(rules.includes('- **Dispatch prompt.** Every `cto-reviewer` dispatch lists every changed file of the reviewed scope by path, tracked or new.'), 'the rule lists every changed file, tracked or new');
+  assert.ok(rules.includes('The prompt states no conclusion and never dictates the verdict.'), 'the rule states no conclusion');
+  assert.equal(FLOW_SKILL_TEXT.match(/the "Dispatch prompt" rule/g)?.length, 5, 'work step 5, the re-review, the cleanup review, release step 2 and the docs review point at the rule');
+});
+
+test('cto-jev tasks: each new acceptance command runs on the current code before filing; a passing one is tightened; manual lines are exempt', () => {
+  const tasks = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev tasks'), FLOW_SKILL_TEXT.indexOf('## Stage'));
+  assert.ok(tasks.includes('Each new acceptance command is run on the current code before the task is filed.'), 'run before filing');
+  assert.ok(tasks.includes('A command that already passes proves nothing: tighten it (a grep must name text the change adds) and run it again.'), 'a passing command is tightened');
+  assert.ok(tasks.includes('A `manual:` line is exempt.'), 'manual lines are exempt');
 });
 
 test('without sub-agents, a self-review cannot pass the commit gate where Claude Code is wired: the wave is parked or handed to Claude Code', () => {

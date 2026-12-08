@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
-import { FEATURE_FILES, FLOW_DIR, featureIndex, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
+import { FEATURE_FILES, FLOW_DIR, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
 import { flowMetrics, type Key, METRIC_KEYS } from './metrics.js';
@@ -190,7 +190,11 @@ export function flowLines(root: string, lang: Lang = 'en'): string[] {
   // P1 before everything, P3 after everything; no tag means P2. Stable, so file order holds within a rank.
   const rank = (t: Task) => (t.priority === 'P1' ? 0 : t.priority === 'P3' ? 2 : 1);
   const ready = [...open.ready].sort((a, b) => rank(a) - rank(b));
-  const together = parallelTasks(ready);
+  // A finding task waits while its feature has another Ready task: the feature's findings then run as one cleanup wave.
+  const held = (t: Task) => isFinding(t) && ready.some((o) => o.feature === t.feature && !isFinding(o));
+  const waiting = ready.filter(held);
+  const runnable = ready.filter((t) => !held(t));
+  const together = parallelTasks(runnable);
   const idW = Math.max(8, ...tasks.map((t) => t.id.length));
   // Nothing truncated: the text and the acceptance command are what the agent dispatches and runs.
   const line = (t: Task, rest: string) => `  ${t.id.padEnd(idW)}  ${(t.priority ? `${t.priority} ` : '') + t.text}  ${rest}`;
@@ -199,13 +203,17 @@ export function flowLines(root: string, lang: Lang = 'en'): string[] {
   const pending = rows.filter((r) => r.signoff !== 'approved').map((r) => `${r.slug} (concept ${r.signoff})`);
   const L = ['', ['Features', String(rows.length), ...counts, ...(pending.length ? [`sign-off pending: ${pending.join(', ')}`] : [])].join(' · ')];
 
-  L.push('', ready.length
-    ? `Ready · ${ready.length}${together.length > 1 ? ` (run together: ${together.map((t) => t.id).join(', ')})` : ''}`
+  L.push('', runnable.length
+    ? `Ready · ${runnable.length}${together.length > 1 ? ` (run together: ${together.map((t) => t.id).join(', ')})` : ''}`
     : `Ready · none${tasks.length ? '' : ` · add tasks to ${FLOW_DIR}/features/<slug>/TASKS.md`}`);
-  for (const t of ready) {
+  for (const t of runnable) {
     const first = together.includes(t) ? undefined : together.find((o) => overlaps(o.files, t.files));
     const note = t.seq ? '  (seq: runs alone)' : !t.files.length ? '  (no files: runs alone; add (files:))' : first ? `  (overlaps ${first.id}: run after)` : '';
     L.push(line(t, `files ${t.files.join(', ') || '-'}  accept: ${t.accept ?? '-'}${note}`));
+  }
+  if (waiting.length) {
+    L.push('', `Waiting · findings · ${waiting.length}`);
+    for (const t of waiting) L.push(line(t, "runs as one cleanup wave after the feature's other tasks"));
   }
   if (blocked.length) {
     L.push('', `Blocked · ${blocked.length}`);

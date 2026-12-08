@@ -3,7 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { FLOW_DIR, duplicateIds, featureIndex, indexStale, openTasks, parseTasks, renderIndex, runsAlone, writeIndex, type Task } from './flow.js';
+import { FLOW_DIR, duplicateIds, featureIndex, indexStale, isFinding, openTasks, parseTasks, renderIndex, runsAlone, writeIndex, type Task } from './flow.js';
+
+test('isFinding: the text starts with the Review finding ( marker after the tags; a marker quoted later or without the paren is not', () => {
+  const tasks = parseTasks('- [ ] A-1 (P2) Review finding (wave A-0): tidy (files: src/a/)\n- [ ] A-2 Fix the `Review finding (` marker (files: src/b/)\n- [ ] A-3 Review finding without the wave (files: src/c/)\n', 'a', 'TASKS.md');
+  assert.deepEqual(tasks.map(isFinding), [true, false, false]);
+});
 
 test('openTasks: after: on a parent waits for its children, not its own box; full-width 驗收： is read; duplicate ids found', () => {
   const tasks = parseTasks([

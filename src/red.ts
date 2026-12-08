@@ -23,6 +23,7 @@ const LINE_CHARS = 2000; // a tail line longer than this is cut, so memory stays
 const FAILED = /^\s*(not ok \d+ -|✖ )/;
 const RESULT_LINES = 100;
 const RESULT_CHARS = 300;
+const DOCS_DIR = 'docs/cto_jev';
 
 const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
   execFileSync('git', ['--no-optional-locks', ...args], { cwd, env, encoding: 'utf8', maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -91,6 +92,22 @@ function linkModules(root: string, copy: string, modules: string[]): void {
     // A junction needs no admin rights on Windows; removeTree unlinks it before anything recursive touches it.
     symlinkSync(join(root, m), dst, process.platform === 'win32' ? 'junction' : 'dir');
   }
+}
+
+/**
+ * Copies docs/cto_jev/ from the working tree when git tracks none of it, so an acceptance command can read a planning doc.
+ * A copy, not a link, so the command cannot change the real docs; a symlink is skipped, since it could point out of the folder.
+ */
+function copyDocs(root: string, copy: string): void {
+  if (!existsSync(join(root, DOCS_DIR))) return;
+  const walk = (rel: string) => {
+    for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+      const r = `${rel}/${e.name}`;
+      if (e.isDirectory()) walk(r);
+      else if (e.isFile()) { mkdirSync(dirname(join(copy, r)), { recursive: true }); copyFileSync(join(root, r), join(copy, r)); }
+    }
+  };
+  walk(DOCS_DIR);
 }
 
 /** Puts the working-tree version of each file on the copy; a file gone from the working tree is removed from the copy. */
@@ -263,7 +280,8 @@ async function proveIn(root: string, dir: string, task: Task, sha: string, chang
   const copy = join(dir, 'red');
   const index = join(dir, 'index');
   const hooks = join(dir, 'hooks');
-  const modules = untrackedModules(root, git(root, ['ls-files', '-z']).split('\0'));
+  const tracked = git(root, ['ls-files', '-z']).split('\0');
+  const modules = untrackedModules(root, tracked);
   mkdirSync(control);
   mkdirSync(copy);
   mkdirSync(hooks);
@@ -272,6 +290,8 @@ async function proveIn(root: string, dir: string, task: Task, sha: string, chang
   linkModules(root, control, modules);
   linkModules(root, copy, modules);
   overlay(root, control, changed);
+  // Untracked docs are not in the checkouts: both copies get the working-tree folder, the same as the changed files.
+  if (!tracked.some((f) => f.startsWith(DOCS_DIR + '/'))) { copyDocs(root, control); copyDocs(root, copy); }
   // Only the related tests and the files the acceptance command names survive, in both copies: an unrelated test that
   // fails on the old code would make the red run pass for the wrong reason, and in the control it would cost a whole suite.
   const keep = (f: string) => related.includes(f) || accept.includes(f);

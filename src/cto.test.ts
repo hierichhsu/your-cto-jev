@@ -16,7 +16,7 @@ import { setupUI } from './setupui.js';
 import { PassThrough, Writable } from 'node:stream';
 const claudePre = (i: any, e: any) => agentPre(agents.claude, agents.claude.parsePre(i), e);
 const claudePost = (i: any, e: any) => agentPost(agents.claude.parsePost(i), e);
-import { detectLang } from './i18n.js';
+import { detectLang, t } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
 import { setSprintGoal, setup, wiredAgents } from './setup.js';
 
@@ -84,6 +84,15 @@ test('language detection order', () => {
   assert.equal(detectLang({ CTO_LANG: 'en', LANG: 'zh_TW.UTF-8' }), 'en');
   assert.equal(detectLang({ LC_ALL: 'zh_CN.UTF-8' }), 'zh-TW');
   assert.equal(detectLang({ LANG: 'en_US.UTF-8' }), 'en');
+});
+
+test('cto --help usage names every top-level command in both languages', () => {
+  // Keep in step with the args[0] dispatch chain at the end of src/index.ts
+  const commands = ['brief', 'check', 'log', 'report', 'tests', 'red', 'index', 'docs', 'models', 'update', 'setup', 'doctor', '--version', '--hook'];
+  for (const lang of ['zh-TW', 'en'] as const) {
+    const usage = t(lang, 'usage');
+    for (const c of commands) assert.ok(usage.includes(`cto ${c}`), `${lang} usage misses cto ${c}`);
+  }
 });
 
 // ---------- fetch mock ----------
