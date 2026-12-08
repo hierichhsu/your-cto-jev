@@ -347,12 +347,28 @@ export function saveKeeping(root: string, brain: Brain): void {
 }
 
 export const TURN_WARNINGS_KEPT = 500;
+/** A turn_warnings that is not an array (hand-edited, or written by an older build) counts as empty. */
+const withWarning = (brain: Brain, at: number): number[] =>
+  [...(Array.isArray(brain.turn_warnings) ? brain.turn_warnings : []), at].sort((a, b) => a - b).slice(-TURN_WARNINGS_KEPT);
 /** Records a turn-guard reminder under the lock, on a fresh read, so a hook holding an older brain cannot drop it. */
 export function recordTurnWarning(root: string, at = Date.now()): void {
   withBrainLock(root, () => {
     const brain = loadBrain(root);
-    const kept = [...(brain.turn_warnings ?? []), at].sort((a, b) => a - b).slice(-TURN_WARNINGS_KEPT);
-    saveBrain(root, { ...brain, turn_warnings: kept });
+    saveBrain(root, { ...brain, turn_warnings: withWarning(brain, at) });
+  });
+}
+/**
+ * Claims this turn's reminder under the lock: `warned` is re-read here, so of the hooks that loaded the brain before either
+ * saved, the first to get the lock records the warning and gets true; the rest get false.
+ */
+export function claimTurnWarning(root: string, sessionId: string, at = Date.now()): boolean {
+  return withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    const turn = brain.turn_start?.[sessionId];
+    if (!turn || turn.warned) return false;
+    turn.warned = true;
+    saveBrain(root, { ...brain, turn_warnings: withWarning(brain, at) });
+    return true;
   });
 }
 

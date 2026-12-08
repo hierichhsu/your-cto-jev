@@ -13,7 +13,7 @@ import { shellRemoves, shellWrites } from './shellwrites.js';
 import { isCodeFile as isCountedCode } from './tests.js';
 import { afterEdit, guardVerdict, powershellHitsSignoffDoc, protectedText, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
-import { DECISIONS_KEPT, DECISION_STATE_CHARS, freshErrors, loadBrain, loadConfig, recordTurnWarning, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
+import { DECISIONS_KEPT, DECISION_STATE_CHARS, claimTurnWarning, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
 import { chunkDiff, filterDiff, pool, splitFiles } from './diff.js';
 import { personaDict, t, type Lang } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
@@ -1325,17 +1325,18 @@ function recordTurnStart(input: PromptInput, { root, now }: Env) {
 }
 
 /** Once per turn: the reminder lines when this turn is past a limit, else undefined. Marks the turn warned. */
-function longTurn(root: string, brain: Brain, input: PreInput, cfg: CtoConfig, lang: Lang, at: number): { agent: string; user: string } | undefined {
+export function longTurn(root: string, brain: Brain, input: PreInput, cfg: CtoConfig, lang: Lang, at: number): { agent: string; user: string } | undefined {
   // A sub-agent's command shares the parent's session: the reminder is for the main agent, so a sub-agent never uses it up.
-  const turn = input.sessionId && !input.subagent ? brain.turn_start?.[input.sessionId] : undefined;
+  const sid = input.sessionId;
+  const turn = sid && !input.subagent ? brain.turn_start?.[sid] : undefined;
   if (!turn || turn.warned) return undefined;
   const lim = cfg.turn_limits;
   const minutes = Math.floor((at - turn.at) / 60000);
   const counts = input.transcriptPath ? turnCounts(input.transcriptPath) : undefined;
   const over = (v: number | undefined, limit: number) => limit > 0 && v !== undefined && v > limit;
   if (!over(minutes, lim.minutes) && !over(counts?.tools, lim.tool_calls) && !over(counts?.agents, lim.agents)) return undefined;
-  turn.warned = true;
-  recordTurnWarning(root, at); // on disk now: the caller's saveKeeping re-reads it, so its older brain copy does not drop it
+  turn.warned = true; // the caller saves this brain copy: a stale warned=false would undo the claim
+  if (!claimTurnWarning(root, sid!, at)) return undefined; // a parallel hook claimed this turn first and shows the reminder
   const v = { minutes, tools: counts?.tools ?? '?', agents: counts?.agents ?? '?' };
   return { agent: t(lang, 'turn_long_agent', v), user: t(lang, 'turn_long_user', v) };
 }

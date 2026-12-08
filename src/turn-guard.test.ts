@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { agents } from './agents.js';
-import { agentPre, agentPrompt, agentStop } from './hooks.js';
-import { loadBrain, recordTurnWarning, saveKeeping } from './brain.js';
+import { agentPre, agentPrompt, agentStop, longTurn } from './hooks.js';
+import { loadBrain, loadConfig, recordTurnWarning, saveKeeping } from './brain.js';
 
 process.env.CTO_NO_UPDATE_CHECK = '1';
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or write the user's real keys and prefs
@@ -141,4 +141,35 @@ test("turn-guard: a reminder is kept when another hook saves a brain read before
   assert.match(JSON.parse(out.stdout!).hookSpecificOutput.additionalContext, /This turn has run 25 min/, 'the reminder fired');
   saveKeeping(root, stale);
   assert.deepEqual(loadBrain(root).turn_warnings, [clock]);
+});
+
+test('turn-guard: two parallel hooks that both loaded the brain before either saved record one warning and show it once', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-turn-'));
+  let clock = 1_000_000;
+  await agentPrompt({ sessionId: 'S', cwd: root, prompt: 'go' }, { root, lang: 'en' as const, now: () => clock });
+  clock += 25 * MIN;
+  const hookA = loadBrain(root); // both PreToolUse hooks read the brain before either one saves
+  const hookB = loadBrain(root);
+  const cfg = loadConfig(root);
+  const input = { sessionId: 'S', cwd: root, command: 'ls' } as any;
+  const first = longTurn(root, hookA, input, cfg, 'en', clock);
+  assert.match(first?.agent ?? '', /This turn has run 25 min/, 'the first hook fired the reminder');
+  assert.equal(longTurn(root, hookB, input, cfg, 'en', clock), undefined, 'the second hook does not repeat the reminder text');
+  assert.deepEqual(loadBrain(root).turn_warnings, [clock], 'one entry for the turn');
+});
+
+test('turn-guard: a turn_warnings that is not an array counts as empty and never throws', async () => {
+  for (const bad of [{}, 5]) {
+    const root = mkdtempSync(join(tmpdir(), 'cto-turn-'));
+    let clock = 1_000_000;
+    const env = { root, lang: 'en' as const, now: () => clock };
+    const pre = () => agentPre(agents.claude, { sessionId: 'S', cwd: root, command: 'ls' }, env);
+    await agentPrompt({ sessionId: 'S', cwd: root, prompt: 'go' }, env);
+    await pre(); // provider notice
+    writeFileSync(join(root, '.cto-brain.json'), JSON.stringify({ ...loadBrain(root), turn_warnings: bad }));
+    clock += 25 * MIN;
+    const out = await pre();
+    assert.match(JSON.parse(out.stdout!).hookSpecificOutput.additionalContext, /This turn has run 25 min/, `the reminder fired with turn_warnings ${JSON.stringify(bad)}`);
+    assert.deepEqual(loadBrain(root).turn_warnings, [clock]);
+  }
 });
