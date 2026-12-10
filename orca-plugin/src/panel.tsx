@@ -1,7 +1,7 @@
 // The sidebar panel: what needs the user across worktrees, and the comments and confirmations that go back to the agent.
 import {
   atom, env, on, plugin, read, set, storage, update,
-  Button, Callout, Card, EmptyState, Heading, IconButton, Input, List, ListItem, Row, Spinner, Stack, Text,
+  Badge, Button, Callout, Card, Collapsible, EmptyState, Heading, IconButton, Input, List, ListItem, Row, Spinner, Stack, Text,
 } from 'orca';
 import type { OrcaNode, PanelContext } from 'orca';
 import type {
@@ -11,6 +11,8 @@ import type {
 const INDEX = 'docs/cto_jev/INDEX.md';
 const INBOX = 'inbox';
 const DEBOUNCE_MS = 2000;
+// The side group (Assumed and Decide) lists this many rows; the rest go to the full view.
+const SIDE_LIMIT = 4;
 const EMPTY: DashboardPending = { signoff: [], assumed: [], leftForUser: [], manual: [] };
 const STATE_LABEL: Record<WorktreeState, [string, string]> = {
   working: ['工作中', 'Working'],
@@ -22,6 +24,7 @@ const STATE_LABEL: Record<WorktreeState, [string, string]> = {
 
 type Note = { id: string; key: string; mode: 'comment' | 'problem'; taskId: string | null; draft: ItemDraft };
 type Tr = (zh: string, en: string) => string;
+type Tone = 'neutral' | 'accent' | 'warning';
 
 const worktrees = atom<Worktree[] | null>(null);
 const dashes = atom<Record<string, DataGetOutput>>({});
@@ -137,19 +140,35 @@ export function setup(ctx: PanelContext) {
   };
 }
 
+// One pending item: a type badge, where it is (shortened), what it says in one line, its buttons, then any extra row.
+function itemRow(label: string, tone: Tone, where: string, content: string, actions: OrcaNode[], extra: OrcaNode[] = []): OrcaNode {
+  return (
+    <Stack gap="xs">
+      <Row gap="sm" align="center">
+        <Badge tone={tone}>{label}</Badge>
+        <Text muted truncate>{where}</Text>
+      </Row>
+      <Text truncate>{content}</Text>
+      <Row gap="sm" align="center">{actions}</Row>
+      {extra}
+    </Stack>
+  );
+}
+
+// Drops the docs/cto_jev/ and features/ prefixes, so a row reads as dashboard/SPEC.md:12.
+const shortPath = (file: string) => file.replace(/^docs\/cto_jev\/(features\/)?/, '');
+
+function signRow(w: Worktree, s: { path: string; name: string }, t: Tr): OrcaNode {
+  return itemRow(t('簽核', 'Sign-off'), 'warning', shortPath(s.path), s.name,
+    [<Button variant="outline" size="sm" onPress={guard(() => openSignoff(w.id, t))}>{t('打開簽核', 'Open sign-off')}</Button>]);
+}
+
 function commentRow(w: Worktree, kind: 'assumed' | 'leftForUser', f: Found, t: Tr): OrcaNode {
   const draft: ItemDraft = { kind, file: f.file, line: f.line, quote: f.text, text: '' };
   const n: Note = { id: w.id, key: keyOf(w.id, draft, null), mode: 'comment', taskId: null, draft };
-  return (
-    <Stack gap="xs">
-      <Text>{f.text}</Text>
-      <Row gap="sm" align="center">
-        <Text muted>{`${f.file}:${f.line}`}</Text>
-        <Button variant="ghost" size="sm" onPress={guard(() => openNote(n))}>{t('留言', 'Comment')}</Button>
-      </Row>
-      {read(note)?.key === n.key ? noteBox(n, t) : null}
-    </Stack>
-  );
+  return itemRow(kind === 'assumed' ? t('假設', 'Assumed') : t('待決定', 'Decide'), 'neutral', `${shortPath(f.file)}:${f.line}`, f.text.replace(/^[-*]\s*(Assumed:\s*)?/, ''),
+    [<Button variant="ghost" size="sm" onPress={guard(() => openNote(n))}>{t('留言', 'Comment')}</Button>],
+    [read(note)?.key === n.key ? noteBox(n, t) : null]);
 }
 
 function manualRow(w: Worktree, m: { id: string; what: string; where: string | null; file: string; line: number }, done: boolean, t: Tr): OrcaNode {
@@ -158,19 +177,15 @@ function manualRow(w: Worktree, m: { id: string; what: string; where: string | n
   const comment: Note = { id: w.id, key: keyOf(w.id, draft, m.id), mode: 'comment', taskId: null, draft };
   const problem: Note = { ...comment, key: `${comment.key}|problem`, mode: 'problem', taskId: m.id };
   const open = read(note)?.key;
-  return (
-    <Stack gap="xs">
-      <Text>{m.what}</Text>
-      {m.where ? <Text muted>{m.where}</Text> : null}
-      <Row gap="sm" align="center">
-        <Button size="sm" disabled={done} onPress={guard(() => confirmManual(w.id, m.id, t))}>{t('確認', 'Confirm')}</Button>
-        <Button size="sm" variant="outline" onPress={guard(() => openNote(problem))}>{t('有問題', 'Problem')}</Button>
-        <Button size="sm" variant="ghost" onPress={guard(() => openNote(comment))}>{t('留言', 'Comment')}</Button>
-      </Row>
-      {done ? <Text muted>{t('已確認，等 agent 做完這一輪', 'Confirmed; waiting for the agent to finish its turn')}</Text> : null}
-      {open === comment.key || open === problem.key ? noteBox(read(note) as Note, t) : null}
-    </Stack>
-  );
+  const where = `${shortPath(m.file)}:${m.line}${m.where ? ` · ${m.where}` : ''}`;
+  return itemRow(t('確認', 'Check'), 'accent', where, m.what, [
+    <Button size="sm" disabled={done} onPress={guard(() => confirmManual(w.id, m.id, t))}>{t('確認', 'Confirm')}</Button>,
+    <Button size="sm" variant="outline" onPress={guard(() => openNote(problem))}>{t('有問題', 'Problem')}</Button>,
+    <Button size="sm" variant="ghost" onPress={guard(() => openNote(comment))}>{t('留言', 'Comment')}</Button>,
+  ], [
+    done ? <Text muted>{t('已確認，等 agent 做完這一輪', 'Confirmed; waiting for the agent to finish its turn')}</Text> : null,
+    open === comment.key || open === problem.key ? noteBox(read(note) as Note, t) : null,
+  ]);
 }
 
 function noteBox(n: Note, t: Tr): OrcaNode {
@@ -186,21 +201,45 @@ function noteBox(n: Note, t: Tr): OrcaNode {
   );
 }
 
-function waitingCard(w: Worktree, d: Dashboard, box: InboxItem[], t: Tr): OrcaNode | null {
+// One worktree's group: sign-off and checks first, then Assumed and Decide in a Collapsible (four rows at most).
+function groupOf(w: Worktree, d: Dashboard, box: InboxItem[], t: Tr): { node: OrcaNode; count: number } {
   const p = d.pending ?? EMPTY;
-  const rows: OrcaNode[] = [];
-  for (const s of p.signoff) {
-    rows.push(
-      <Row justify="between" align="center">
-        <Text>{s.name}</Text>
-        <Button variant="outline" size="sm" onPress={guard(() => openSignoff(w.id, t))}>{t('打開簽核', 'Open sign-off')}</Button>
-      </Row>,
-    );
-  }
-  for (const f of p.assumed) if (!sentAlready(box, w.id, f.file, f.text)) rows.push(commentRow(w, 'assumed', f, t));
-  for (const f of p.leftForUser) if (!sentAlready(box, w.id, f.file, f.text)) rows.push(commentRow(w, 'leftForUser', f, t));
-  for (const m of p.manual) rows.push(manualRow(w, m, confirmPending(box, w.id, m.id), t));
-  return rows.length === 0 ? null : <Card title={w.name}>{rows}</Card>;
+  const top: OrcaNode[] = [
+    ...p.signoff.map((s) => signRow(w, s, t)),
+    ...p.manual.map((m) => manualRow(w, m, confirmPending(box, w.id, m.id), t)),
+  ];
+  const side: OrcaNode[] = [
+    ...p.assumed.filter((f) => !sentAlready(box, w.id, f.file, f.text)).map((f) => commentRow(w, 'assumed', f, t)),
+    ...p.leftForUser.filter((f) => !sentAlready(box, w.id, f.file, f.text)).map((f) => commentRow(w, 'leftForUser', f, t)),
+  ];
+  const count = top.length + side.length;
+  const more = side.length - SIDE_LIMIT;
+  return {
+    count,
+    node: (
+      <Card>
+        <Stack gap="sm">
+          <Row justify="between" align="center" gap="sm">
+            <Text weight="semibold" truncate>{w.name}</Text>
+            <Text muted truncate>{`${w.branch ?? ''} · ${tr2(w.state, t)}`}</Text>
+          </Row>
+          {count === 0 ? <Text muted>{t('沒有待辦', 'Nothing waiting')}</Text> : null}
+          {top.length > 0 ? <Text muted>{t('簽核與確認', 'Sign-off and checks')}</Text> : null}
+          {top}
+          {side.length > 0
+            ? (
+              <Collapsible title={`${t('假設與待決定', 'Assumed and decide')} · ${side.length}`} defaultOpen>
+                <Stack gap="sm">
+                  {side.slice(0, SIDE_LIMIT)}
+                  {more > 0 ? <Text muted>{t(`還有 ${more} 項，在整頁檢視看全部`, `${more} more in the full view`)}</Text> : null}
+                </Stack>
+              </Collapsible>
+            )
+            : null}
+        </Stack>
+      </Card>
+    ),
+  };
 }
 
 export default function Panel(): OrcaNode {
@@ -227,46 +266,64 @@ export default function Panel(): OrcaNode {
     return <Callout tone="warning">{t('cto 和 plugin 版本不符，請更新', 'cto and the plugin versions differ; update both')}</Callout>;
   }
 
-  const cards: OrcaNode[] = [];
+  const problems: OrcaNode[] = [];
+  const groups: OrcaNode[] = [];
+  let total = 0;
   for (const w of list) {
     const d = dash[w.id];
     if (!d) continue;
     if ('error' in d) {
-      if (d.error === 'too_large') cards.push(<Callout tone="warning">{`${t('資料太大：', 'Data too large: ')}${w.name}`}</Callout>);
-      if (d.error === 'failed') cards.push(<Callout tone="warning">{`${t('讀取失敗：', 'Could not read: ')}${w.name}${t('：', ': ')}${d.detail}`}</Callout>);
+      if (d.error === 'too_large') problems.push(<Callout tone="warning">{`${t('資料太大：', 'Data too large: ')}${w.name}`}</Callout>);
+      if (d.error === 'failed') problems.push(<Callout tone="warning">{`${t('讀取失敗：', 'Could not read: ')}${w.name}${t('：', ': ')}${d.detail}`}</Callout>);
       continue;
     }
     if (!d.flow) continue;
-    const card = waitingCard(w, d, box, t);
-    if (card) cards.push(card);
+    const g = groupOf(w, d, box, t);
+    total += g.count;
+    groups.push(g.node);
   }
+  const others = list.filter((w) => {
+    const d = dash[w.id];
+    return d !== undefined && !('error' in d) && !d.flow;
+  });
 
   const selDash = sel ? dash[sel] : undefined;
 
   return (
     <Stack gap="md">
       <Row justify="between" align="center">
-        <Heading level={2}>{t('待你處理', 'Waiting on you')}</Heading>
+        <Row gap="sm" align="center">
+          <Heading level={2}>{t('待你處理', 'Waiting on you')}</Heading>
+          <Badge tone="accent">{String(total)}</Badge>
+        </Row>
         <IconButton icon="refresh" label={t('重新整理', 'Refresh')} onPress={guard(reloadAll)} />
       </Row>
       {read(hint) ? <Text muted>{read(hint)}</Text> : null}
-      {cards.length > 0 ? cards
-        : loading ? <Spinner label={t('讀取中', 'Loading')} />
-        : <EmptyState title={t('沒有待你處理的事', 'Nothing waiting on you')} />}
-
-      <List label={t('Worktree', 'Worktrees')}>
-        {list.map((w) => (
-          <ListItem
-            title={w.name}
-            description={`${w.branch ?? ''} · ${tr2(w.state, t)}`}
-            current={sel === w.id}
-            onPress={() => set(selected, w.id)}
-          />
-        ))}
-      </List>
-      {sel && selDash && !('error' in selDash) && !selDash.flow
-        ? <Callout>{t('這個 worktree 沒有 docs/cto_jev/', 'This worktree has no docs/cto_jev/')}</Callout>
+      {problems}
+      {groups}
+      {problems.length + groups.length === 0
+        ? (loading ? <Spinner label={t('讀取中', 'Loading')} /> : <EmptyState title={t('沒有待你處理的事', 'Nothing waiting on you')} />)
         : null}
+
+      {others.length > 0 ? (
+        <Collapsible title={t(`其他 ${others.length} 個 worktree 沒有用 cto`, `${others.length} other worktrees without cto`)} defaultOpen={false}>
+          <Stack gap="sm">
+            <List label={t('Worktree', 'Worktrees')}>
+              {others.map((w) => (
+                <ListItem
+                  title={w.name}
+                  description={`${w.branch ?? ''} · ${tr2(w.state, t)}`}
+                  current={sel === w.id}
+                  onPress={() => set(selected, w.id)}
+                />
+              ))}
+            </List>
+            {sel && selDash && !('error' in selDash) && !selDash.flow
+              ? <Callout>{t('這個 worktree 沒有 docs/cto_jev/', 'This worktree has no docs/cto_jev/')}</Callout>
+              : null}
+          </Stack>
+        </Collapsible>
+      ) : null}
 
       <Heading level={3}>{t('留言紀錄', 'Replies')}</Heading>
       {box.map((i) => (

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mockEditorHost, test } from 'orca/testing';
 import { mountEditor, type Frame } from './editor';
-import type { Dashboard, ShotReadOutput, SignoffDraft, WorktreesOutput } from './protocol';
+import type { Dashboard, ShotReadOutput, SignoffDraft, TaskView, WorktreesOutput } from './protocol';
 
 // The editor builds DOM, and Node has none: this fake covers the calls the editor makes (create, text, attributes,
 // children, click and change listeners, select value, img, button disabled). Queries use the data-k attribute the editor sets.
@@ -68,9 +68,14 @@ const pendingReply = (signoff: SignoffDraft[], sign: Reply = () => ({ ok: true }
   return dashFor({ pending: { signoff, assumed: [], leftForUser: [], manual: [] } });
 };
 
+// Every node of a tree in document order, for checking where one block sits relative to another.
+const flat = (el: FakeEl): FakeEl[] => [el, ...el.children.flatMap(flat)];
+
 let closers: (() => void)[] = [];
+let head = new FakeEl('head');
 beforeEach(() => {
-  Object.assign(globalThis, { document: { createElement: (tag: string) => new FakeEl(tag) } });
+  head = new FakeEl('head');
+  Object.assign(globalThis, { document: { createElement: (tag: string) => new FakeEl(tag), head } });
 });
 afterEach(() => {
   for (const close of closers) close();
@@ -470,4 +475,82 @@ test('a sign that fails shows the sign failure, not the read error', async () =>
   const note = root.one('notice').textContent;
   assert.ok(note.includes('cto could not sign: exit 9'));
   assert.equal(note.includes('could not read this worktree'), false);
+});
+
+// The counts row, the sign-off cards and the tab bar, each with the pending counts the DASH-9.6 Acceptance names.
+const countsReply = (): Reply => (name) => {
+  if (name === 'worktrees') return WTS;
+  if (name !== 'data.get') return { ok: true };
+  const found = (n: number) => Array.from({ length: n }, (_, i) => ({ file: 'SPEC.md', line: i + 1, text: `Assumed: ${i}` }));
+  return dashFor({
+    pending: {
+      signoff: [{ path: 'docs/cto_jev/PRODUCT.md', name: 'PRODUCT', status: 'draft', hash: 'h-1', text: 'doc' }],
+      manual: [
+        { id: 'DASH-31', feature: 'dashboard', file: 'TASKS.md', line: 68, what: 'check one', where: null },
+        { id: 'DASH-32', feature: 'dashboard', file: 'TASKS.md', line: 70, what: 'check two', where: null },
+      ],
+      assumed: found(6),
+      leftForUser: found(5),
+    },
+  });
+};
+
+test('the counts row reads sign-off, checks, assumed and decide as 1, 2, 6, 5', async () => {
+  const { root, callsOf } = await open({ reply: countsReply() });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.deepEqual(root.all('tile').map((tile) => tile.children[0].textContent), ['1', '2', '6', '5']);
+});
+
+test('the counts row comes before the sign-off cards, and the cards before the tab bar', async () => {
+  const { root, callsOf } = await open({ reply: countsReply() });
+  assert.ok(callsOf('data.get').length > 0);
+  const order = flat(root);
+  const tiles = order.indexOf(root.one('todo'));
+  const cards = order.indexOf(root.one('pending'));
+  const tabBar = order.indexOf(root.all('tab')[0]);
+  assert.ok(tiles >= 0 && cards >= 0 && tabBar >= 0);
+  assert.ok(tiles < cards, 'counts row first');
+  assert.ok(cards < tabBar, 'sign-off cards before the tabs');
+});
+
+test('a sign-off with "## 目的" and "- a" shows a heading and an li, and an img in its text stays text', async () => {
+  const signoff: SignoffDraft[] = [{ path: 'docs/cto_jev/PRODUCT.md', name: 'PRODUCT', status: 'draft', hash: 'h-1', text: '## 目的\n- a\n<img src=x onerror=alert(1)>' }];
+  const { root, callsOf } = await open({ reply: pendingReply(signoff) });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.ok(root.tags('h3').some((h) => h.textContent === '目的'), 'the ## line is a heading');
+  assert.ok(root.tags('li').some((li) => li.textContent === 'a'), 'the - line is a list item');
+  assert.ok(root.one('pending').textContent.includes('<img src=x onerror=alert(1)>'), 'the text is shown as written');
+  assert.equal(root.tags('img').length, 0, 'the text never becomes an element');
+});
+
+test('a feature with 43 tasks and 12 done shows 12/43', async () => {
+  const tasks: TaskView[] = Array.from({ length: 43 }, (_, i) => ({
+    id: `T-${i}`, text: `task ${i}`, done: i < 12, priority: null, accept: null, file: 'TASKS.md', line: i + 1, state: i < 12 ? 'done' : 'ready',
+  }));
+  const { root, callsOf } = await open({
+    reply: (name) => (name === 'worktrees' ? WTS : name === 'data.get'
+      ? dashFor({ features: [{ slug: 'dashboard', purpose: 'p', status: 'active', code: [], concept: null, pages: [], components: [], tasks }] })
+      : { ok: true }),
+  });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.deepEqual(root.all('progress').map((p) => p.textContent), ['12/43']);
+});
+
+test('each block keeps its 留言 button: one per block on each tab, as before the redesign', async () => {
+  const { root, callsOf } = await open({ reply: commentReply() });
+  assert.ok(callsOf('data.get').length > 0);
+  const counts: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    await root.all('tab')[i].press();
+    await settle();
+    counts.push(root.all('comment').length);
+  }
+  assert.deepEqual(counts, [1, 1, 1, 1, 0, 0]);
+});
+
+test('the stylesheet is one style element in the head, added at mount', async () => {
+  const { root, callsOf } = await open({ reply: commentReply() });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.equal(head.tags('style').length, 1);
+  assert.equal(root.tags('style').length, 0);
 });

@@ -78,7 +78,9 @@ test('the waiting list shows pending items from every worktree, read with --pend
   assert.equal(h.calls.filter((c) => c.name === 'data.get').every((c) => (c.input as { full: boolean }).full === false), true);
   assert.equal(p.findAll({ text: 'Open sign-off' }).length, 1);
   assert.ok(p.find({ text: 'orders' }));
-  assert.ok(p.find({ text: '- Assumed: Y' }));
+  // The type badge says Assumed, so the row drops the "- Assumed:" prefix.
+  assert.ok(p.find({ text: 'Y' }));
+  assert.equal(p.findAll({ text: '- Assumed: Y' }).length, 0);
   assert.equal(p.findAll({ text: 'Comment' }).length, 2);
 });
 
@@ -223,6 +225,8 @@ test('cto not found shows only the message and a retry button', async () => {
 test('a worktree without docs/cto_jev/ says so when selected', async () => {
   const p = await harness({ dashes: { B: dash({ flow: false }) }, worktrees: [wt('A'), wt('B', { branch: 'feat-b' })] }).mounted();
   await p.settled();
+  // The worktrees without cto sit in a Collapsible that starts closed, so open it first.
+  await p.toggle({ text: /other worktrees without cto/ });
   await p.press({ text: /feat-b/ });
   assert.ok(p.find({ text: 'This worktree has no docs/cto_jev/' }));
 });
@@ -382,4 +386,90 @@ test('English callouts put a colon and a space between the label and the worktre
   await p.settled();
   assert.ok(p.find({ text: 'Data too large: name-A' }));
   assert.equal(p.find({ text: /：/ }), null);
+});
+
+// Every Collapsible's title and starting state in the drawn tree (the title is a prop, so find({ text }) does not see it).
+function collapsibles(p: { tree(): unknown }): { title: string; defaultOpen: unknown }[] {
+  const out: { title: string; defaultOpen: unknown }[] = [];
+  const walk = (node: Node | string | null | undefined) => {
+    if (!node || typeof node === 'string') return;
+    if (node.type === 'Collapsible') out.push({ title: String(node.props?.title ?? ''), defaultOpen: node.props?.defaultOpen });
+    for (const c of node.children ?? []) walk(c);
+  };
+  walk(p.tree() as Node | null);
+  return out;
+}
+// Every Badge's label in the drawn tree, in order.
+function badgeLabels(node: Node | string | null | undefined, out: string[] = []): string[] {
+  if (!node || typeof node === 'string') return out;
+  if (node.type === 'Badge') out.push((node.children ?? []).filter((c) => typeof c === 'string').join(''));
+  for (const c of node.children ?? []) badgeLabels(c, out);
+  return out;
+}
+const rows = (n: number, file: string, kind: string) =>
+  Array.from({ length: n }, (_, i) => ({ file, line: 10 + i, text: `- ${kind}: ${i}` }));
+
+test('a worktree with 6 Assumed and 5 Decide lists four rows, each with a type badge, and says 7 more in zh-TW', async () => {
+  const h = harness({
+    locale: 'zh-TW',
+    worktrees: [wt('A')],
+    dashes: { A: dash({ lang: 'zh-TW', pending: { ...FREE, assumed: rows(6, SPEC, 'Assumed'), leftForUser: rows(5, SPEC, 'P2') } }) },
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  assert.equal(p.findAll({ text: '留言' }).length, 4);
+  const labels = badgeLabels(p.tree() as Node | null);
+  assert.equal(labels.filter((l) => l === '假設' || l === '待決定').length, 4);
+  assert.ok(p.find({ text: '還有 7 項，在整頁檢視看全部' }));
+});
+
+test('the more line reads "N more in the full view" in English', async () => {
+  const h = harness({
+    worktrees: [wt('A')],
+    dashes: { A: withPending({ assumed: rows(6, SPEC, 'Assumed'), leftForUser: rows(5, SPEC, 'P2') }) },
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  assert.ok(p.find({ text: '7 more in the full view' }));
+});
+
+test('the worktrees without cto sit in one Collapsible that starts closed and lists them when opened', async () => {
+  const h = harness({
+    worktrees: [wt('A'), wt('B', { branch: 'feat-b' }), wt('C', { branch: 'feat-c' })],
+    dashes: { B: dash({ flow: false }), C: dash({ flow: false }) },
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'B') > 0);
+  // The mock draws a closed Collapsible's children too, so the starting state is checked on the prop.
+  assert.deepEqual(collapsibles(p).find((c) => c.title === '2 other worktrees without cto')?.defaultOpen, false);
+  await p.toggle({ text: /other worktrees without cto/ });
+  assert.ok(p.find({ text: /feat-b/ }));
+  assert.ok(p.find({ text: /feat-c/ }));
+});
+
+test('the header badge is the pending total of every flow worktree', async () => {
+  const sign = [{ path: 'docs/cto_jev/features/a/CONCEPT.md', name: 'orders', status: 'draft', hash: 'h', text: '' }];
+  const h = harness({
+    worktrees: [wt('A'), wt('B')],
+    dashes: {
+      A: withPending({ signoff: sign, assumed: [assumed, { file: SPEC, line: 13, text: '- Assumed: Z' }] }),
+      B: withPending({ assumed: [{ file: 'docs/cto_jev/features/b/SPEC.md', line: 3, text: '- Assumed: Y' }, { file: 'docs/cto_jev/features/b/SPEC.md', line: 4, text: '- Assumed: W' }] }),
+    },
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'B') > 0);
+  assert.ok(badgeLabels(p.tree() as Node | null).includes('5'));
+});
+
+test('each row shows its file and line with docs/cto_jev/ and features/ removed', async () => {
+  const h = harness({ worktrees: [wt('A')], dashes: { A: withPending({ assumed: [assumed] }) } });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  assert.ok(p.find({ text: 'a/SPEC.md:12' }));
+  assert.equal(p.find({ text: 'docs/cto_jev/features/a/SPEC.md:12' }), null);
 });

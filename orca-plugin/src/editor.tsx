@@ -1,7 +1,7 @@
 // The full-page view: a custom editor frame that shows one worktree's cto dashboard. It has no file access; the worker reads
 // the data, and Approve is the only write (the worker runs `cto dashboard sign`). Comments go through `item.send`.
 import type {
-  DataGetOutput, Dashboard, Doc, ItemDraft, ItemSendOutput, ShotReadOutput, SignOutput, Worktree, WorktreesOutput,
+  DataGetOutput, Dashboard, Doc, FeatureView, ItemDraft, ItemSendOutput, ShotReadOutput, SignOutput, TaskView, Worktree, WorktreesOutput,
 } from './protocol';
 
 // Agent events carry workspaceListId; workspace events carry the id under context.workspaceId.
@@ -25,7 +25,10 @@ export type Frame = {
 const TXT = {
   en: {
     tabs: ['Features', 'Page map', 'Components', 'Product', 'Architecture', 'Screenshots'],
-    pending: 'Waiting on sign-off', approve: 'Approve', storybook: 'Storybook', refresh: 'Refresh', retry: 'Retry',
+    pending: 'Waiting on sign-off', signNote: 'You sign the version on screen', approve: 'Approve', concept: 'Concept',
+    tiles: ['Sign-off', 'Checks', 'Assumed', 'Decide'],
+    status: { done: 'Done', active: 'Active', planned: 'Planned' },
+    storybook: 'Storybook', refresh: 'Refresh', retry: 'Retry',
     loading: 'Loading…', notCto: "This is not cto's INDEX.md", noDocs: 'This worktree has no docs/cto_jev/',
     notFound: 'Orca cannot find cto on PATH', tooLarge: 'Too much data', failed: 'cto could not read this worktree',
     worktreesFailed: 'Could not list worktrees',
@@ -41,7 +44,10 @@ const TXT = {
   },
   'zh-TW': {
     tabs: ['Features', '頁面地圖', '元件', 'Product', 'Architecture', '截圖'],
-    pending: '待簽核', approve: 'Approve', storybook: 'Storybook', refresh: '重新整理', retry: '重試',
+    pending: '待簽核', signNote: '你簽的是畫面上這一版', approve: 'Approve', concept: 'CONCEPT 內容',
+    tiles: ['待簽核', '待確認', '假設', '待決定'],
+    status: { done: '完成', active: '進行中', planned: '規劃中' },
+    storybook: 'Storybook', refresh: '重新整理', retry: '重試',
     loading: '讀取中…', notCto: '這不是 cto 的 INDEX.md', noDocs: '這個 worktree 沒有 docs/cto_jev/',
     notFound: 'Orca 找不到 cto，請確認 cto 在 PATH 上', tooLarge: '資料太大', failed: 'cto 讀取失敗',
     worktreesFailed: '讀取工作樹失敗',
@@ -57,11 +63,111 @@ const TXT = {
   },
 };
 
+// Every colour and border comes from the Orca theme variables; the frame gets them from the active theme.
+const CSS = `
+.cto{display:grid;gap:12px;color:var(--orca-foreground)}
+.bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.grow{flex:1}
+.muted{color:var(--orca-muted-foreground)}
+.notice{color:var(--orca-muted-foreground);padding:4px 0}
+.error{color:var(--orca-destructive)}
+button,select,input{font:inherit;font-size:12px;color:var(--orca-secondary-foreground);background:var(--orca-secondary);border:1px solid var(--orca-input);border-radius:var(--orca-radius);padding:4px 10px}
+button{cursor:pointer}
+button:hover{background:var(--orca-accent);color:var(--orca-accent-foreground)}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--orca-primary);color:var(--orca-primary-foreground);border-color:var(--orca-primary);font-weight:600}
+select{min-width:260px}
+input{min-width:220px;color:var(--orca-foreground);background:var(--orca-background)}
+select:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid var(--orca-ring);outline-offset:1px}
+code{font-family:var(--orca-font-mono);font-size:11px;background:var(--orca-muted);border-radius:4px;padding:0 4px}
+.chip{font-size:11px;padding:1px 8px;border:1px solid var(--orca-border);border-radius:999px;color:var(--orca-muted-foreground);white-space:nowrap}
+.todo{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.tile{display:flex;align-items:baseline;gap:8px;background:var(--orca-card);color:var(--orca-card-foreground);border:1px solid var(--orca-border);border-radius:var(--orca-radius);padding:10px 12px}
+.tile b{font-size:20px}
+.tile span{color:var(--orca-muted-foreground)}
+.pending{display:grid;gap:8px}
+.pending h2{font-size:14px;margin:0}
+.sign{background:var(--orca-card);color:var(--orca-card-foreground);border:1px solid var(--orca-border);border-radius:var(--orca-radius);overflow:hidden}
+.sign-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--orca-border)}
+.sign-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--orca-border);background:var(--orca-muted)}
+.doc{max-height:360px;overflow:auto;overflow-wrap:anywhere;padding:4px 14px;line-height:1.6}
+.doc h2,.doc h3,.doc h4{margin:12px 0 4px}
+.doc h2{font-size:16px}
+.doc h3{font-size:14px}
+.doc h4{font-size:13px}
+.doc ul{margin:4px 0;padding-left:20px}
+pre{font:inherit;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--orca-border)}
+.tabs button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--orca-muted-foreground);padding:8px 12px}
+.tabs button:hover{background:transparent;color:var(--orca-foreground)}
+.tabs button.on{color:var(--orca-foreground);border-bottom-color:var(--orca-primary)}
+.panel{display:grid;gap:8px}
+.sec{display:grid;gap:4px}
+.sec-head{display:flex;align-items:center;gap:8px}
+.sec-head h4{margin:0}
+.cmt{opacity:0}
+.sec:hover .cmt,.sec:focus-within .cmt,.cmt.on{opacity:1}
+.card{display:grid;gap:6px;background:var(--orca-card);color:var(--orca-card-foreground);border:1px solid var(--orca-border);border-radius:var(--orca-radius);padding:10px 14px}
+.card-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.card-head b{font-size:14px}
+.prog{flex:0 0 120px;height:5px;background:var(--orca-muted);border-radius:3px;overflow:hidden}
+.prog span{display:block;height:100%;background:var(--orca-primary)}
+.task{display:flex;gap:8px;font-size:12px;min-width:0}
+.task-id{flex:0 0 70px;font-family:var(--orca-font-mono);color:var(--orca-muted-foreground)}
+.task-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+`;
+
 // The INDEX.md cto generates starts with this comment; any other file is not cto's index.
 const isCtoIndex = (text: string) => text.includes('<!-- Generated by cto.');
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // A comment quotes one line of the file: the first non-empty line of a section.
 const firstLine = (text: string): string | null => text.split('\n').find((l) => l.trim() !== '') ?? null;
+
+const make = (tag: string, text = '', k = '', cls = ''): HTMLElement => {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  if (k !== '') n.setAttribute('data-k', k);
+  if (cls !== '') n.setAttribute('class', cls);
+  return n;
+};
+// Long lines wrap, so the frame never scrolls sideways.
+const pre = (text: string): HTMLElement => {
+  const p = make('pre', text);
+  p.setAttribute('style', 'white-space:pre-wrap;overflow-wrap:anywhere');
+  return p;
+};
+// Text becomes DOM nodes with textContent only; `code` and **bold** are the only inline marks. Odd pieces of the split are the marks.
+const inline = (text: string, parent: HTMLElement): HTMLElement => {
+  text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).forEach((piece, i) => {
+    if (piece === '') return;
+    if (i % 2 === 0) parent.append(make('span', piece));
+    else if (piece.startsWith('`')) parent.append(make('code', piece.slice(1, -1)));
+    else parent.append(make('strong', piece.slice(2, -2)));
+  });
+  return parent;
+};
+// `#` to `###` become h2 to h4 (the card title is the h1 level), `- ` lines a list, each other line a paragraph.
+// `Status:` is cto's metadata; the card head already shows the status.
+const markdown = (text: string): HTMLElement[] => {
+  const out: HTMLElement[] = [];
+  let list: HTMLElement | null = null;
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd();
+    const item = /^\s*[-*] (.*)$/.exec(line);
+    if (item !== null) {
+      if (list === null) { list = make('ul'); out.push(list); }
+      list.append(inline(item[1], make('li')));
+      continue;
+    }
+    list = null;
+    const h = /^(#{1,3}) (.*)$/.exec(line);
+    if (h !== null) out.push(inline(h[2], make(`h${h[1].length + 1}`)));
+    else if (line.trim() !== '' && !line.startsWith('Status:')) out.push(inline(line, pre('')));
+  }
+  return out;
+};
+// Cards of a feature show only what is not done yet; cto's `(files: …)` notes are noise here.
+const taskText = (task: TaskView): string => task.text.replace(/\s*\([a-z]+:[^)]*\)/g, '');
 
 // Sign-off paths on screen whose hash differs in a fresh read.
 const changedSignoffs = (shown: DataGetOutput, fresh: DataGetOutput): string[] => {
@@ -71,6 +177,11 @@ const changedSignoffs = (shown: DataGetOutput, fresh: DataGetOutput): string[] =
 };
 
 export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void> {
+  // The one stylesheet of the frame, added at mount.
+  const style = make('style');
+  style.textContent = CSS;
+  document.head.append(style);
+
   let wts: Worktree[] = [];
   let wtError: string | null = null; // the worktree list could not be read
   let id = '';
@@ -88,18 +199,6 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
 
   const dash = (): Dashboard | null => (out !== null && !('error' in out) ? out : null);
   const t = () => TXT[dash()?.lang ?? (frame.locale.startsWith('zh') ? 'zh-TW' : 'en')];
-  const make = (tag: string, text = '', k = ''): HTMLElement => {
-    const n = document.createElement(tag);
-    n.textContent = text;
-    if (k !== '') n.setAttribute('data-k', k);
-    return n;
-  };
-  // Long lines wrap, so the frame never scrolls sideways.
-  const pre = (text: string): HTMLElement => {
-    const p = make('pre', text);
-    p.setAttribute('style', 'white-space:pre-wrap;overflow-wrap:anywhere');
-    return p;
-  };
 
   // A manual load replaces what is shown and clears stale marks. An event reload (auto) does not swap a sign-off on
   // screen: when its hash changed, the old view stays and the doc is marked stale until the user re-reads it.
@@ -181,9 +280,11 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   };
 
   // The 留言 button of one block, and its box when open. Each block passes the file and line it sits on.
+  // The button is hidden until hover or focus within the block, but it stays in the DOM so Tab reaches it.
   const commentSlot = (draft: ItemDraft): HTMLElement => {
     const key = `${draft.file ?? ''}:${draft.line ?? ''}`;
-    const box = make('div');
+    const open = note?.key === key;
+    const box = make('div', '', '', open ? 'cmt on' : 'cmt');
     const b = make('button', t().comment, 'comment');
     b.addEventListener('click', () => {
       note = note?.key === key ? null : { key, draft };
@@ -191,7 +292,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
       draw();
     });
     box.append(b);
-    if (note?.key === key) {
+    if (open) {
       const input = make('input', '', 'note-text') as HTMLInputElement;
       input.value = noteText;
       input.addEventListener('input', () => { noteText = input.value; });
@@ -200,6 +301,16 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
       box.append(input, send);
     }
     return box;
+  };
+
+  // One block of content: its heading (if any), its 留言 button, and its body.
+  const block = (heading: string | null, draft: ItemDraft, body: HTMLElement[]): HTMLElement => {
+    const sec = make('div', '', '', 'sec');
+    const head = make('div', '', '', 'sec-head');
+    if (heading !== null) head.append(make('h4', heading));
+    head.append(make('span', '', '', 'grow'), commentSlot(draft));
+    sec.append(head, ...body);
+    return sec;
   };
 
   const shotSlot = (path: string): HTMLElement => {
@@ -225,80 +336,108 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   };
 
   const docBody = (doc: Doc | null | undefined): HTMLElement => {
-    if (!doc) return make('div', t().missingDoc);
-    const box = make('div');
+    if (!doc) return make('div', t().missingDoc, '', 'notice');
+    const box = make('div', '', '', 'panel');
     for (const s of doc.sections) {
-      box.append(make('h4', s.heading), commentSlot({ kind: 'comment', file: doc.path, line: s.line, quote: firstLine(s.text), text: '' }), pre(s.text));
+      box.append(block(s.heading, { kind: 'comment', file: doc.path, line: s.line, quote: firstLine(s.text), text: '' }, markdown(s.text)));
     }
     return box;
+  };
+
+  const taskRow = (task: TaskView): HTMLElement => {
+    const row = make('div', '', '', 'task');
+    row.append(make('span', task.id, '', 'task-id'), make('span', taskText(task), '', 'task-text'));
+    return row;
+  };
+
+  // A feature card: name, status, progress, purpose; its CONCEPT blocks; and, while active, its open tasks.
+  const featureCard = (f: FeatureView): HTMLElement => {
+    const L = t();
+    const done = f.tasks.filter((x) => x.done).length;
+    const total = f.tasks.length;
+    const card = make('section', '', '', 'card');
+    const head = make('div', '', '', 'card-head');
+    const bar = make('span', '', '', 'prog');
+    const fill = make('span');
+    fill.setAttribute('style', `width:${total === 0 ? 0 : Math.round((done / total) * 100)}%`);
+    bar.append(fill);
+    head.append(make('b', f.slug), make('span', L.status[f.status], '', 'chip'), bar, make('span', `${done}/${total}`, 'progress', 'muted'));
+    card.append(head, make('p', f.purpose));
+    // The CONCEPT sections sit in a disclosure, open only for an active feature, so a done feature stays one card high.
+    const more = document.createElement('details');
+    if (f.status === 'active') more.open = true;
+    more.append(make('summary', L.concept, '', 'muted'));
+    if ((f.concept?.sections ?? []).length > 0) card.append(more);
+    for (const s of f.concept?.sections ?? []) {
+      more.append(block(s.heading, { kind: 'comment', file: f.concept?.path ?? null, line: s.line, quote: firstLine(s.text), text: '' }, markdown(s.text)));
+    }
+    if (f.status === 'active') card.append(...f.tasks.filter((x) => !x.done).slice(0, 8).map(taskRow));
+    return card;
   };
 
   const tabBody = (d: Dashboard): HTMLElement[] => {
     const L = t();
     switch (tab) {
       case 0:
-        return (d.features ?? []).map((f) => {
-          const box = make('section');
-          box.append(make('h3', `${f.slug} · ${f.status}`), make('p', f.purpose));
-          for (const s of f.concept?.sections ?? []) {
-            box.append(make('h4', s.heading), commentSlot({ kind: 'comment', file: f.concept?.path ?? null, line: s.line, quote: firstLine(s.text), text: '' }), pre(s.text));
-          }
-          for (const task of f.tasks) box.append(make('div', `${task.done ? '[x]' : '[ ]'} ${task.id} ${task.text} (${task.state})`));
-          return box;
-        });
+        return (d.features ?? []).map(featureCard);
       case 1:
-        return (d.pages ?? []).map((p) => {
-          const box = make('div', `${p.id} ${p.text} — ${p.features.join(', ')}`);
-          box.append(commentSlot({ kind: 'comment', file: d.docs?.ux?.path ?? null, line: p.line, quote: p.text, text: '' }));
-          return box;
-        });
+        return (d.pages ?? []).map((p) => block(null,
+          { kind: 'comment', file: d.docs?.ux?.path ?? null, line: p.line, quote: p.text, text: '' },
+          [make('div', `${p.id} ${p.text} — ${p.features.join(', ')}`)]));
       case 2:
         return (d.components ?? []).map((c) => {
-          const box = make('section');
-          box.append(
-            make('h3', c.name), make('div', c.path),
+          const body = [
+            make('div', c.path, '', 'muted'),
             make('div', `${L.usedBy}: ${c.usedBy.join(', ')}`), make('div', `${L.plannedBy}: ${c.plannedBy.join(', ')}`),
-            commentSlot({ kind: 'comment', file: d.docs?.design?.path ?? null, line: c.line, quote: null, text: '' }),
-          );
-          if (c.story !== null) box.append(storyButton(c.story));
+          ];
+          if (c.story !== null) body.push(storyButton(c.story));
           // `shots` names screenshot folders (`<task>-<round>`); their PNGs are listed under `screenshots`.
           const paths = c.shots.flatMap((name) => (d.screenshots ?? []).filter((s) => s.name === name)
             .flatMap((s) => s.urls.flatMap((u) => u.files.map((f) => f.path))));
-          if (paths.length > 0) box.append(make('h4', L.shots));
-          for (const path of paths) box.append(shotSlot(path));
-          return box;
+          if (paths.length > 0) body.push(make('h4', L.shots));
+          for (const path of paths) body.push(shotSlot(path));
+          return block(c.name, { kind: 'comment', file: d.docs?.design?.path ?? null, line: c.line, quote: null, text: '' }, body);
         });
       case 3:
         return [docBody(d.docs?.product)];
       case 4:
         return [docBody(d.docs?.architecture)];
       default:
-        return (d.screenshots ?? []).flatMap((s) => {
-          const box = make('section');
+        return (d.screenshots ?? []).map((s) => {
+          const box = make('section', '', '', 'card');
           box.append(make('h3', `${s.name} · ${s.task}`));
           for (const u of s.urls) for (const f of u.files) box.append(shotSlot(f.path));
-          return [box];
+          return box;
         });
     }
   };
 
-  const pendingSection = (d: Dashboard): HTMLElement => {
+  // The sign-off cards: each draft's full text, and its Approve in the foot. Absent when nothing waits for sign-off.
+  const pendingSection = (d: Dashboard): HTMLElement | null => {
+    const drafts = d.pending?.signoff ?? [];
+    if (drafts.length === 0) return null;
     const L = t();
-    const sec = make('section', '', 'pending');
+    const sec = make('section', '', 'pending', 'pending');
     sec.append(make('h2', L.pending));
-    for (const s of d.pending?.signoff ?? []) {
-      const box = make('div');
-      const btn = make('button', L.approve, 'approve') as HTMLButtonElement;
+    for (const s of drafts) {
+      const card = make('div', '', '', 'sign');
+      const head = make('div', '', '', 'sign-head');
+      head.append(make('b', `${s.name} · ${s.status}`), make('span', s.path, '', 'muted'));
+      const doc = make('div', '', '', 'doc');
+      doc.append(...markdown(s.text));
+      const foot = make('div', '', '', 'sign-foot');
+      const btn = make('button', L.approve, 'approve', 'primary') as HTMLButtonElement;
       btn.disabled = signing === s.path || stale.has(s.path);
       btn.addEventListener('click', () => { void approve(s.path, s.hash); });
-      box.append(make('h3', `${s.name} · ${s.status}`), make('div', s.path), pre(s.text));
+      foot.append(make('span', L.signNote, '', 'muted'), make('span', '', '', 'grow'));
       if (stale.has(s.path)) {
         const reread = make('button', L.refresh, 'reread');
         reread.addEventListener('click', () => { void refresh(); });
-        box.append(make('div', L.changed, 'stale'), reread);
+        foot.append(make('div', L.changed, 'stale', 'error'), reread);
       }
-      box.append(btn);
-      sec.append(box);
+      foot.append(btn);
+      card.append(head, doc, foot);
+      sec.append(card);
     }
     return sec;
   };
@@ -320,19 +459,28 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     const d = out;
     if (d.schema !== 1) return [make('div', L.version, 'error')];
     if (!d.flow) return [make('div', L.noDocs, 'notice')];
-    const bar = make('div');
+    const pend = d.pending ?? { signoff: [], assumed: [], leftForUser: [], manual: [] };
+    const counts = [pend.signoff.length, pend.manual.length, pend.assumed.length, pend.leftForUser.length];
+    const tiles = make('div', '', 'todo', 'todo');
+    L.tiles.forEach((label, i) => {
+      const tile = make('div', '', 'tile', 'tile');
+      tile.append(make('b', String(counts[i])), make('span', label));
+      tiles.append(tile);
+    });
+    const bar = make('div', '', '', 'tabs');
     L.tabs.forEach((label, i) => {
-      const b = make('button', label, 'tab');
+      const b = make('button', label, 'tab', i === tab ? 'on' : '');
       b.addEventListener('click', () => { tab = i; draw(); });
       bar.append(b);
     });
-    const panel = make('div');
+    const panel = make('div', '', 'panel', 'panel');
     panel.append(...tabBody(d));
-    return [pendingSection(d), bar, panel];
+    const sign = pendingSection(d);
+    return sign === null ? [tiles, bar, panel] : [tiles, sign, bar, panel];
   };
 
   const draw = (): void => {
-    const top = make('div');
+    const bar = make('div', '', '', 'bar');
     const sel = make('select', '', 'wt') as HTMLSelectElement;
     for (const w of wts) {
       const o = make('option', `${w.name} (${w.branch ?? ''})`) as HTMLOptionElement;
@@ -343,9 +491,12 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     sel.addEventListener('change', () => { id = sel.value; notice = ''; void load(); });
     const refreshBtn = make('button', t().refresh, 'refresh');
     refreshBtn.addEventListener('click', () => { void refresh(); });
-    top.append(sel, refreshBtn);
-    const body = make('div');
-    body.append(top);
+    bar.append(sel);
+    const stage = dash()?.stage;
+    if (stage !== undefined) bar.append(make('span', stage, 'stage', 'chip'));
+    bar.append(make('span', '', '', 'grow'), refreshBtn);
+    const body = make('div', '', '', 'cto');
+    body.append(bar);
     if (notice !== '') body.append(make('div', notice, 'notice'));
     body.append(...content());
     root.replaceChildren(body);
@@ -378,5 +529,12 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
 // Orca loads this module in the editor frame. Under Node (the tests) there is no document, so nothing runs.
 if (typeof document !== 'undefined' && (globalThis as { orca?: Frame }).orca !== undefined) {
   document.body.style.cssText = 'margin:0;padding:12px;overflow-x:hidden;font:12px ui-sans-serif,system-ui,sans-serif;color:var(--orca-foreground);background:var(--orca-background)';
-  void mountEditor(document.body, (globalThis as { orca: Frame }).orca);
+  // A failed start would leave a blank frame; show the error instead.
+  mountEditor(document.body, (globalThis as { orca: Frame }).orca).catch((e: unknown) => {
+    const err = document.createElement('pre');
+    err.textContent = `cto: ${e instanceof Error ? e.stack ?? e.message : String(e)}`;
+    document.body.replaceChildren(err);
+  });
+} else if (typeof document !== 'undefined') {
+  document.body.textContent = 'cto: window.orca is missing at load';
 }
