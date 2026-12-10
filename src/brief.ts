@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
+import { componentUsage, componentsOf, specComponents } from './components.js';
 import { FEATURE_FILES, FLOW_DIR, docStatus, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
@@ -98,6 +99,10 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
   };
   const features = listFeatures(root);
   const ux = readUx(root);
+  // A component check needs DESIGN.md's ## 元件; the done check also needs each component's imports (componentUsage).
+  const design = componentsOf(root);
+  const usage = design ? componentUsage(root) : [];
+  const done = new Set(usage.length ? featureIndex(root).filter((r) => r.status === 'done').map((r) => r.slug) : []);
   for (const slug of features) {
     const missing = FEATURE_FILES.filter((f) => !existsSync(join(root, FLOW_DIR, 'features', slug, f)));
     if (missing.length) out.push(`features/${slug}: missing ${missing.join(', ')}`);
@@ -147,6 +152,10 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
     const userFacing = tasks.some((t) => t.feature === slug && !t.done && (/\be2e\b|playwright|cypress/i.test(t.accept ?? '') || isManualAccept(t.accept)));
     let spec = '';
     try { spec = readFileSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md'), 'utf8'); } catch { /* reported as a missing file above */ }
+    if (design) {
+      for (const name of specComponents(spec)) if (!design.some((c) => c.name === name)) out.push(`features/${slug}/SPEC.md: component ${name} is not in DESIGN.md ## 元件`);
+      for (const c of usage) if (c.plannedBy.includes(slug) && done.has(slug) && !c.usedBy.includes(slug)) out.push(`features/${slug}: component ${c.name} is in SPEC 元件: but not imported`);
+    }
     if (userFacing && spec && !/^##\s*Acceptance\s*$/m.test(spec)) out.push(`features/${slug}/SPEC.md: open user-facing tasks but no ## Acceptance scenarios to test`);
     // Only a command-accepted open task asks for a plan; a SPEC that is missing is the missing-file check's issue.
     const commanded = tasks.some((t) => t.feature === slug && !t.done && !!t.accept && !isManualAccept(t.accept));

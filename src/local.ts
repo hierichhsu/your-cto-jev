@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { splitFiles } from './diff.js';
+import { DESIGN_DOCS } from './components.js';
 import { danglingAfter, docStatus, duplicateIds, featureIndex, FLOW_DIR, indexStale, loadTasks } from './flow.js';
 import type { CtoConfig } from './brain.js';
 import { isPlanned, isTestFile, readPlans } from './tests.js';
@@ -134,8 +135,6 @@ function testUnplanned(root: string, rawDiff: string, cfg: CtoConfig): LocalFind
     return out;
   } catch { return []; }
 }
-
-const DESIGN_DOCS = ['DESIGN.md', 'docs/DESIGN.md', 'docs/cto_jev/DESIGN.md'];
 
 /** Repo paths listed under UX.md's `## 來源`: each `- ` line that starts with a backticked path, up to the next `## `. */
 function designSources(ux: string): string[] {

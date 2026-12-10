@@ -507,3 +507,32 @@ test('brief prototype 不列 UX.md 待簽核: build lists UX.md (draft) or (miss
   assert.doesNotMatch(pending(undefined, uxDoc('- `/customers` 客戶列表\n', 'approved')), /UX\.md \(/, 'build: approved UX.md is not listed');
   assert.doesNotMatch(pending(undefined), /UX\.md \(/, 'build: no UX.md is not listed');
 });
+
+const COMP_DESIGN = '## 元件\n- `Button` `src/ui/Button.tsx`\n';
+
+test('flowIssues 元件: a SPEC 元件 name missing from DESIGN.md ## 元件 is an issue; no DESIGN.md or no ## 元件 section means no check', () => {
+  const F = 'docs/cto_jev/features';
+  const spec = '## Interface\n元件: Button, Tabel\n';
+  const tasks = '- [ ] B-1 Page (files: src/b/)\n';
+  const issues = flowIssues(repo({ 'DESIGN.md': COMP_DESIGN, [`${F}/B/SPEC.md`]: spec, [`${F}/B/TASKS.md`]: tasks }));
+  assert.ok(issues.includes('features/B/SPEC.md: component Tabel is not in DESIGN.md ## 元件'), 'Tabel is not in DESIGN.md');
+  assert.ok(!issues.some((i) => i.includes('component Button is not in DESIGN')), 'Button is listed in DESIGN.md');
+  const noDesign = flowIssues(repo({ [`${F}/B/SPEC.md`]: spec, [`${F}/B/TASKS.md`]: tasks }));
+  assert.ok(!noDesign.some((i) => i.includes('is not in DESIGN.md')), 'no DESIGN.md: no check');
+  const noSection = flowIssues(repo({ 'DESIGN.md': '# no section\n', [`${F}/B/SPEC.md`]: spec, [`${F}/B/TASKS.md`]: tasks }));
+  assert.ok(!noSection.some((i) => i.includes('is not in DESIGN.md')), 'no ## 元件: no check');
+});
+
+test('flowIssues 元件: a done feature whose SPEC 元件: names a component its (files:) never imports is an issue; an open feature or one that imports it is not', () => {
+  const F = 'docs/cto_jev/features';
+  const build = (box: string, page: string) => repo({
+    'DESIGN.md': COMP_DESIGN,
+    'src/b/Page.tsx': page,
+    [`${F}/B/SPEC.md`]: '## Interface\n元件: Button\n',
+    [`${F}/B/TASKS.md`]: `- [${box}] B-1 Page (files: src/b/)\n`,
+  });
+  const NOT_IMPORTED = 'features/B: component Button is in SPEC 元件: but not imported';
+  assert.ok(flowIssues(build('x', 'export const P = 1\n')).includes(NOT_IMPORTED), 'done and not imported');
+  assert.ok(!flowIssues(build(' ', 'export const P = 1\n')).includes(NOT_IMPORTED), 'still open: no issue');
+  assert.ok(!flowIssues(build('x', "import { Button } from '../ui/Button'\n")).includes(NOT_IMPORTED), 'done and imported');
+});

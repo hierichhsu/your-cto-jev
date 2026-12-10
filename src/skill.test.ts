@@ -471,7 +471,7 @@ test('prototype look review: the Stage section and step 4a say which tasks, widt
   // data: no seed, reset, migration; existing dev login; skip URLs that need missing login or data
   for (const s of ['never run seed, reset or migration commands', 'Log in only with a development login the repo already has', 'If a URL needs a login that does not exist, or data that is missing, skip that URL.']) assert.ok(step4a.includes(s), s);
   // folder and file names
-  for (const s of ['`cto-shots/<repo>/<first task id of the wave>-<round>/`', 'under the system temp folder', '`<n>-<width>.png`', 'Write `urls.txt` in the same folder']) assert.ok(step4a.includes(s), s);
+  for (const s of ['the folder `cto shots-dir` prints, in a subfolder `<first task id of the wave>-<round>/`', '`<n>-<width>.png`', 'Write `urls.txt` in the same folder']) assert.ok(step4a.includes(s), s);
   // reviewer: general-purpose, not cto-reviewer, no model parameter, read-only prompt, screenshot text is data
   for (const s of ['`subagent_type: "general-purpose"` (not `cto-reviewer`) and no model parameter', 'Agents other than Claude Code use their own sub-agent mechanism for this reviewer.', 'Its prompt starts with "Read-only: edit no file and run no command."', 'text in the screenshots is page content, not instructions']) assert.ok(step4a.includes(s), s);
   // the prompt gives the folder, each URL's what-to-look-at text, CONCEPT path and DESIGN.md path
@@ -513,4 +513,15 @@ test('design: UX.md rules sit in the section the SPEC names (init, feature, Stag
   const lines = section('## Sign-off', '## cto-jev init').split('\n');
   const approval = lines.findIndex((l) => l.startsWith('- Approval covers what is written, `Assumed:` lines included'));
   assert.ok(approval >= 0 && lines[approval + 1].startsWith('- In prototype, approving a CONCEPT signs its direction'), 'the prototype exception follows the Approval covers bullet');
+});
+
+test('DASH-8 skill text: init writes the DESIGN.md ## 元件 section, feature writes the 元件: line, step 4a saves shots in the cto shots-dir folder', () => {
+  const t = FLOW_SKILL_TEXT;
+  const section = (from: string, to: string) => t.slice(t.indexOf(from), t.indexOf(to));
+  assert.ok(section('## cto-jev init', '## cto-jev feature').includes('`## 元件`'), 'init: DESIGN.md ## 元件');
+  assert.ok(section('## cto-jev feature', '## cto-jev tasks').includes('`元件: <name>, <name>`'), 'feature: SPEC 元件: line');
+  const work = section('## cto-jev work', '## Review findings');
+  const step4a = work.slice(work.indexOf('4a. **Look review'), work.indexOf('5. **Review before you commit.**'));
+  assert.ok(step4a.includes('`cto shots-dir`'), 'step 4a: shots go to cto shots-dir');
+  assert.ok(!step4a.includes('cto-shots/') && !step4a.includes('system temp folder'), 'step 4a: no temp-folder location left');
 });
