@@ -663,3 +663,70 @@ test('sign race, draft then edit then re-sign:the new hash survives a stale save
   assert.equal(out.code, 0, out.stderr.join('\n'));
   assert.match(read(root, CONCEPT), /Status: approved/);
 });
+
+const SIGN_BLOCK = /only the user can set Status to approved/;
+test('guard: every spelling of `cto dashboard sign` and `dev request … sign` is blocked in Bash and PowerShell', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  const ps = (command: string) => guard(root, 'PowerShell', { command });
+  const bashForms = [
+    'cto dashboard sign docs/cto_jev/PRODUCT.md x',
+    'cto.cmd dashboard sign a b',
+    'your-cto-jev dashboard sign a b',
+    'npx -y your-cto-jev dashboard sign a b',
+    'node dist/index.js dashboard sign docs/cto_jev/PRODUCT.md x',
+    'node "C:/Users/A B/cto/dist/index.js" dashboard sign a b',
+    "node 'C:/Users/A B/cto/dist/index.js' dashboard sign a b",
+    '"/c/x/cto" dashboard sign a b',
+    'cto  dashboard   sign a b',
+    'cto "dashboard" "sign" a b',
+    'bash -c "cto dashboard sign a b"',
+    "orca plugin dev request orca-plugin sign --data '{}'",
+    'orca plugin dev request orca-plugin "sign" --data \'{}\'',
+  ];
+  for (const c of bashForms) {
+    const out = await pre(c);
+    assert.equal(out.code, 2, `Bash: ${c}`);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, `Bash: ${c}`);
+  }
+  // The PowerShell call operator and the same spellings.
+  for (const c of ['& cto dashboard sign a b', '& "C:/x/cto.cmd" dashboard sign a b', 'npx -y your-cto-jev dashboard sign a b', 'cto dashboard sign a b', "orca plugin dev request orca-plugin sign --data '{}'"]) {
+    const out = ps(c);
+    assert.equal(out.code, 2, `PowerShell: ${c}`);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, `PowerShell: ${c}`);
+  }
+  assert.equal(calls, 0, 'blocked before Jev');
+});
+
+test('guard: the read commands and a quoted mention of dashboard sign pass', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  for (const c of ['cto dashboard --json', 'cto dashboard --pending', 'cto dashboard done c1a2b3c4d docs/cto_jev/features/x/SPEC.md:14', 'cto shots-dir', 'grep -rn "dashboard sign" src', 'grep -q "cto.cmd dashboard sign" src/signoff-hooks.test.ts', 'rg "cto dashboard sign" docs'])
+    assert.equal((await pre(c)).code, 0, c);
+  assert.equal(guard(root, 'PowerShell', { command: 'cto dashboard --json' }).code, 0, 'PowerShell: read');
+  assert.equal(guard(root, 'PowerShell', { command: 'orca plugin dev request orca-plugin data.get --data \'{"sign":1}\'' }).code, 0, 'PowerShell: data.get with a sign field');
+  assert.equal(guard(root, 'PowerShell', { command: 'orca plugin dev request orca-plugin item.send --data \'{}\'' }).code, 0, 'PowerShell: item.send');
+});
+
+test('prompt: a [cto dashboard] reply with a Review line and a plain yes signs nothing and does not reach Jev', async () => {
+  // Control first: a plain yes that is not a plugin reply reaches Jev under the same Review line.
+  jev(0.1);
+  const control = repo();
+  const controlPath = join(control, 't.jsonl');
+  writeFileSync(controlPath, [human('write the spec'), said(REVIEW), human('好，然後改一下標題')].join('\n') + '\n');
+  await agentPrompt({ transcriptPath: controlPath, cwd: control, prompt: '好，然後改一下標題' }, { root: control, lang: 'zh-TW' });
+  assert.equal(calls, 1, 'control: Jev was called for an ordinary reply');
+
+  jev(0.95); // would sign if the prompt reached the check
+  const root = repo();
+  const reply = '[cto dashboard] 使用者在 plugin 上的回覆：c1a2b3c4d notes/todo.md:5 → 「好」';
+  const transcriptPath = join(root, 't.jsonl');
+  writeFileSync(transcriptPath, [human('write the spec'), said(REVIEW), human(reply)].join('\n') + '\n');
+  const out = await agentPrompt({ transcriptPath, cwd: root, prompt: reply }, { root, lang: 'zh-TW' });
+  assert.deepEqual(out, SILENT_OUT);
+  assert.equal(calls, 0, 'the [cto dashboard] reply never reached Jev');
+  assert.match(read(root, `${X}/CONCEPT.md`), /Status: draft/);
+  assert.match(read(root, P), /Status: Draft/);
+});

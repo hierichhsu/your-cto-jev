@@ -884,7 +884,18 @@ async function sessionNotice(brain: Brain, sessionId: string | undefined, lang: 
 // agent and models too: a forged SubagentStop payload would record a review nobody ran.
 const FORGED_HOOK = /--hook\s+["']?(?:claude|cursor|gemini|codex)-(?:menu|prompt|agent|models)\b/;
 // noMessages blanks what follows any -m flag, so `bash -cm "…"` would hide its command: the sh -c text is checked as well.
-const forgedHook = (text: string) => FORGED_HOOK.test(noMessages(text)) || innerCommands(text).some((c) => FORGED_HOOK.test(c));
+// `cto dashboard sign` is the plugin's Approve button; the same call from the shell is a self-approval. Program names,
+// node + index.js (quoted paths may hold spaces), and any quoting or spacing of the words. A quoted program must close right
+// after its name, so `grep "cto.cmd dashboard sign"` does not match.
+// shortcut: a quoted string with a space before `cto` (`echo "x cto dashboard sign"`) is still blocked; reword it.
+const CTO_NAME = String.raw`(?:cto(?:\.cmd|\.ps1)?|your-cto-jev)`;
+const DASHBOARD_SIGN = new RegExp(String.raw`(?:^|[\s;&|(])(?:"(?:[^"\n]*[\\/])?${CTO_NAME}"|'(?:[^'\n]*[\\/])?${CTO_NAME}'|(?:[^\s;&|"']*[\\/])?${CTO_NAME}`
+  + String.raw`|node\s+(?:"[^"\n]*index\.js"|'[^'\n]*index\.js'|[^\s"';&|]*index\.js))\s+["']?dashboard["']?\s+["']?sign\b`, 'i');
+// The plugin's own sign handler, called directly through `orca plugin dev request`.
+const PLUGIN_SIGN = /\bdev\s+request\s+\S+\s+["']?sign["']?(?:\s|$)/;
+const selfSign = (s: string) => DASHBOARD_SIGN.test(s) || PLUGIN_SIGN.test(s);
+const forgedHook = (text: string) => FORGED_HOOK.test(noMessages(text)) || innerCommands(text).some((c) => FORGED_HOOK.test(c))
+  || selfSign(noMessages(text)) || innerCommands(text).some((c) => selfSign(c));
 // cto's own state: the brain holds the review records, .cto.json the review_gate switch. Obvious paths only.
 // shortcut: `git checkout`/`git restore` of .cto.json pass (shellWrites names no target, PowerShell exempts git); the user sees it in git.
 const BRAIN_FILE = /(^|[\\/])\.cto-brain\.json$/i;
@@ -1408,7 +1419,8 @@ const SIGN_ASK = /簽核|\bsign/i;
 async function signoffReply(input: PromptInput, { root, lang, now }: Env): Promise<HookOutput> {
   if (!existsSync(join(root, FLOW_DIR)) || !input.transcriptPath) return SILENT;
   // A background agent's report arrives as a prompt; its text is agent output, never the user's agreement.
-  if (/^\s*<task-notification>/.test(input.prompt)) return SILENT;
+  // The plugin's replies arrive as [cto dashboard] text: a yes in them signs nothing, only the Approve button does.
+  if (/^\s*(?:<task-notification>|\[cto dashboard\])/.test(input.prompt)) return SILENT;
   const review = reviewMessage(input.transcriptPath, input.prompt);
   if (!review) return SILENT;
   // A plain yes to a sign-off reminder that dropped the Review: line signs nothing; say so instead of staying silent.
