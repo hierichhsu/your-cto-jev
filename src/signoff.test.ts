@@ -43,6 +43,14 @@ test('signoffDoc: resolves against cwd, normalizes, rejects escapes and non-sign
   assert.equal(signoffDoc('/home/u/repo', '/home/u/repo/docs', 'cto_jev/CONCEPT.md'), 'docs/cto_jev/CONCEPT.md');
 });
 
+test('signoffDoc: UX.md under docs/cto_jev is a sign-off doc, like CONCEPT and PRODUCT', () => {
+  const root = 'D:\\Github\\repo';
+  assert.equal(signoffDoc(root, root, 'docs/cto_jev/UX.md'), 'docs/cto_jev/UX.md');
+  assert.equal(signoffDoc(root, root, 'docs/cto_jev/ux.md'), 'docs/cto_jev/ux.md');
+  assert.equal(signoffDoc(root, root, 'docs/UX.md'), undefined, 'outside the flow folder');
+  assert.equal(signoffDoc(root, root, 'src/UX.md'), undefined);
+});
+
 test('afterEdit: Edit, replace_all, MultiEdit in order, Write, missing old_string, `$` kept literal', () => {
   assert.equal(afterEdit('a a', 'Edit', { old_string: 'a', new_string: '$&b' }), '$&b a');
   assert.equal(afterEdit('a a', 'Edit', { old_string: 'a', new_string: 'b', replace_all: true }), 'b b');

@@ -465,3 +465,45 @@ test('brief Flow line: a wide release (v0.24.10, 12 reviews, two-digit averages,
   assert.equal(line, 'Flow since v0.24.10 · 12 reviews · per review: rounds 2.0 · P1 1.0 · P2+P3 13.8 · left 10.0 · long turns 1.0', b);
   assert.ok(displayWidth(line) <= 120, `${displayWidth(line)} columns: ${line}`);
 });
+
+// A UX.md whose 頁面地圖 lists the given page lines (each a "- `/route` 說明" line, with its newline).
+const uxDoc = (map: string, status = 'draft') => `Status: ${status}\n## 頁面地圖\n${map}## 主要路徑\n- x\n## 設計原則\n- x\n## 來源\n- \`src/styles/\`\n`;
+const CONCEPT_PAGES = 'Status: approved\n## 目的\nWhy\n## 不做的事\n- x\n## 頁面\n- `/orders`\n';
+
+test('flowIssues CONCEPT ## 頁面: a page missing from UX.md ## 頁面地圖 is an issue; a listed page is not; no UX.md means no page check', () => {
+  const pageIssues = (ux?: string) => flowIssues(repo({
+    'src/billing/index.ts': '',
+    [`${F}/billing/CONCEPT.md`]: CONCEPT_PAGES,
+    ...(ux === undefined ? {} : { 'docs/cto_jev/UX.md': ux }),
+  })).filter((l) => l.includes('CONCEPT.md: page '));
+  const MISSING = 'features/billing/CONCEPT.md: page /orders is not in UX.md ## 頁面地圖';
+  assert.deepEqual(pageIssues(uxDoc('- `/customers` 客戶列表\n')), [MISSING]);
+  assert.deepEqual(pageIssues(uxDoc('- `/customers` 客戶列表\n- `/orders` 訂單\n')), [], 'the map lists /orders');
+  assert.deepEqual(pageIssues(undefined), [], 'no UX.md: the CONCEPT pages are not compared');
+});
+
+test('flowIssues UX.md 缺標題: a UX.md without one of its four headings is an issue; no UX.md is not', () => {
+  const uxIssues = (ux?: string) => flowIssues(repo({
+    'src/styles/a.css': '',
+    [`${F}/billing/CONCEPT.md`]: CONCEPT,
+    ...(ux === undefined ? {} : { 'docs/cto_jev/UX.md': ux }),
+  })).filter((l) => l.startsWith('UX.md'));
+  const noSources = uxDoc('- `/customers` 客戶列表\n').replace('## 來源\n- `src/styles/`\n', '');
+  assert.deepEqual(uxIssues(noSources), ['UX.md: missing heading ## 來源']);
+  assert.deepEqual(uxIssues(uxDoc('- `/customers` 客戶列表\n')), [], 'all four headings present');
+  assert.deepEqual(uxIssues(undefined), [], 'no UX.md: no issue');
+});
+
+test('brief prototype 不列 UX.md 待簽核: build lists UX.md (draft) or (missing) until approved; prototype and no UX.md never list it', () => {
+  const pending = (cfg: string | undefined, ux?: string) => brief(repo({
+    ...(cfg === undefined ? {} : { '.cto.json': cfg }),
+    [`${F}/billing/CONCEPT.md`]: 'Status: approved\n## 目的\nWhy\n',
+    ...(ux === undefined ? {} : { 'docs/cto_jev/UX.md': ux }),
+  })).join('\n');
+  const PROTO = '{"stage":"prototype"}';
+  assert.doesNotMatch(pending(PROTO, uxDoc('- `/customers` 客戶列表\n', 'draft')), /UX\.md \(/, 'prototype: draft UX.md is not listed');
+  assert.match(pending(undefined, uxDoc('- `/customers` 客戶列表\n', 'draft')), /^Features · 1 · .*sign-off pending: UX\.md \(draft\)$/m, 'build: draft UX.md is listed');
+  assert.match(pending(undefined, '## 頁面地圖\n- `/customers` 客戶列表\n'), /UX\.md \(missing\)/, 'build: no Status line is missing');
+  assert.doesNotMatch(pending(undefined, uxDoc('- `/customers` 客戶列表\n', 'approved')), /UX\.md \(/, 'build: approved UX.md is not listed');
+  assert.doesNotMatch(pending(undefined), /UX\.md \(/, 'build: no UX.md is not listed');
+});

@@ -1351,7 +1351,7 @@ function recordBaseline(input: PromptInput, { root }: Env) {
 }
 
 const signoffDocPaths = (root: string) => [
-  ...['PRODUCT.md', 'ARCHITECTURE.md'].map((f) => `${FLOW_DIR}/${f}`),
+  ...['PRODUCT.md', 'ARCHITECTURE.md', 'UX.md'].map((f) => `${FLOW_DIR}/${f}`),
   ...listFeatures(root).map((s) => `${FLOW_DIR}/features/${s}/CONCEPT.md`),
 ];
 const approvedDocs = (root: string) => signoffDocPaths(root).filter((f) => docStatus(readOr(join(root, f))) === 'approved');

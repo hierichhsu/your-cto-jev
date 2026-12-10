@@ -493,3 +493,23 @@ test('prototype look review: the Stage section and step 4a say which tasks, widt
   // step 4a: the dev command comes from ARCHITECTURE.md (SPEC: 照 ARCHITECTURE.md 的開發指令)
   assert.ok(step4a.includes('the development command from ARCHITECTURE.md'), 'step 4a starts the app with the ARCHITECTURE.md development command');
 });
+
+test('design: UX.md rules sit in the section the SPEC names (init, feature, Stage, switch line, Sign-off, look review, design_drift, Layout)', () => {
+  const t = FLOW_SKILL_TEXT;
+  const section = (from: string, to: string) => t.slice(t.indexOf(from), t.indexOf(to));
+  const line = (text: string, needle: string) => text.split('\n').find((l) => l.includes(needle)) ?? '';
+  const checks: [string, string, string[]][] = [
+    ['init', section('## cto-jev init', '## cto-jev feature'), ['In a repo with a UI, also write `docs/cto_jev/UX.md`', '`## 頁面地圖`', '`## 主要路徑`', '`## 設計原則`', '`## 來源`']],
+    ['feature', section('## cto-jev feature', '## cto-jev tasks'), ['No `docs/cto_jev/UX.md` yet and the feature has a UI: write UX.md first', '`## 頁面`']],
+    ['Stage', section('## Stage', '## cto-jev work'), ['In prototype the CONCEPT interview asks only for `## 目的`, `## 動機` and `## 不做的事`', 'write `## 商業規則` as `Assumed:` lines', 'the user signs the direction', 'UX.md stays draft', 'no `design_drift`', 'a commit that changes a `## 來源` path without UX.md or DESIGN.md warns `design_drift`']],
+    ['Stage switch line', line(section('## Stage', '## cto-jev work'), 'At the switch to build'), ['first commit the switch', 'then set every CONCEPT and UX.md to draft', 'one `Review:` handoff']],
+    ['Sign-off', section('## Sign-off', '## cto-jev init'), ['In prototype, approving a CONCEPT signs its direction; its `Assumed:` business rules are confirmed at the switch to build']],
+    ['look review Reviewer line', line(section('## cto-jev work', '## Review findings'), 'Reviewer: dispatch a sub-agent'), ['the path of `docs/cto_jev/UX.md` when it exists']],
+    ['Layout', section('## Layout', 'Three top-level files'), ['  UX.md ']],
+  ];
+  for (const [name, text, needles] of checks) for (const s of needles) assert.ok(text.includes(s), `${name}: ${s}`);
+  // the prototype exception sits right after the existing "Approval covers" bullet
+  const lines = section('## Sign-off', '## cto-jev init').split('\n');
+  const approval = lines.findIndex((l) => l.startsWith('- Approval covers what is written, `Assumed:` lines included'));
+  assert.ok(approval >= 0 && lines[approval + 1].startsWith('- In prototype, approving a CONCEPT signs its direction'), 'the prototype exception follows the Approval covers bullet');
+});

@@ -27,6 +27,7 @@ function jev(v: number | 'down') {
 
 const X = `${FLOW_DIR}/features/x`;
 const P = `${FLOW_DIR}/PRODUCT.md`;
+const UX = `${FLOW_DIR}/UX.md`;
 const CONCEPT_APPROVED = '# x\n\nStatus: approved\n\n## 商業規則\n\n- never store cards\n';
 const OLD_SPEC = 'Status: Draft\r\n\r\n## Interface\r\n\r\n- run()\r\n'; // a pre-0.12 SPEC still carries a Status line; nothing reads it
 
@@ -274,6 +275,16 @@ test('guard: self-approval and protected edits are blocked; demotion, SPEC and o
   assert.equal(guard(root, 'Write', { file_path: `${X}/TASKS.md`, content: 'Status: approved\n' }).code, 0, 'TASKS is not signed off');
 });
 
+test('guard: UX.md approved by Edit is blocked; demoting it passes', () => {
+  const root = repo();
+  writeFileSync(join(root, UX), 'Status: draft\n\n## 頁面地圖\n');
+  const blocked = guard(root, 'Edit', { file_path: UX, old_string: 'Status: draft', new_string: 'Status: approved' });
+  assert.equal(blocked.code, 2);
+  assert.match(blocked.stderr.join('\n'), /only the user can set Status to approved/);
+  writeFileSync(join(root, UX), 'Status: approved\n\n## 頁面地圖\n');
+  assert.equal(guard(root, 'Edit', { file_path: UX, old_string: 'Status: approved', new_string: 'Status: draft' }).code, 0, 'demoting is fine');
+});
+
 test('guard: PowerShell naming a sign-off doc under docs/cto_jev is blocked, reads too', () => {
   const root = repo();
   assert.equal(guard(root, 'PowerShell', { command: 'Get-Content docs\\cto_jev\\features\\x\\CONCEPT.md' }).code, 2);
@@ -481,6 +492,15 @@ test('menu: Approve signs the doc on the Review line; output is PostToolUse-shap
   assert.equal(calls, 0);
 });
 
+test('menu: a Review line naming docs/cto_jev/UX.md, answered Approve, signs UX.md', () => {
+  const root = repo();
+  writeFileSync(join(root, UX), 'Status: draft\n\n## 頁面地圖\n');
+  const out = menu(root, [ask(UX, { question: `UX 要簽嗎？\nReview: ${UX}` })], ['Approve']);
+  const done = `[cto] 已簽核：${UX}`;
+  assert.deepEqual(JSON.parse(out.stdout!), { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: done }, systemMessage: done });
+  assert.equal(read(root, UX), 'Status: approved\n\n## 頁面地圖\n');
+});
+
 test('menu: Approve later, Other text, 之後再選 -> file unchanged, no output', () => {
   const root = repo();
   for (const label of ['Approve later', 'Approve, but 改一下', '之後再選']) {
@@ -558,4 +578,17 @@ test('stop: a doc the menu signed stays approved; another doc approved by Edit i
   assert.ok(out.stderr.join('\n').includes(`back to draft: ${P}.`), out.stderr.join('\n'));
   assert.match(read(root, `${X}/CONCEPT.md`), /Status: approved/, 'signed on the menu');
   assert.equal(read(root, P), 'Status: draft\n');
+});
+
+test('stop: UX.md approved before the turn and changed by the shell (still approved) goes back to draft', async () => {
+  const root = repo();
+  writeFileSync(join(root, UX), 'Status: approved\n\n## 頁面地圖\n- `/x`\n');
+  const transcriptPath = join(root, 't.jsonl');
+  writeFileSync(transcriptPath, [human('hi')].join('\n') + '\n');
+  await agentPrompt({ transcriptPath, cwd: root, prompt: 'hi', sessionId: 'U' }, { root, lang: 'en' }); // records the baseline
+  writeFileSync(join(root, UX), 'Status: approved\n\n## 頁面地圖\n- `/y`\n'); // a shell rewrite of the map, Status kept
+  const out = await agentStop(agents.claude, { sessionId: 'U', cwd: root, lastMessage: 'ok', stopHookActive: false }, { root, lang: 'en' });
+  assert.equal(out.code, 2);
+  assert.ok(out.stderr.join('\n').includes(`back to draft: ${UX}.`), out.stderr.join('\n'));
+  assert.equal(read(root, UX), 'Status: draft\n\n## 頁面地圖\n- `/y`\n');
 });

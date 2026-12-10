@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
-import { FEATURE_FILES, FLOW_DIR, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
+import { FEATURE_FILES, FLOW_DIR, docStatus, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
 import { flowMetrics, type Key, METRIC_KEYS } from './metrics.js';
@@ -64,7 +64,23 @@ const unknownCount = (path: string) => {
 const HEADINGS: [string, string[]][] = [
   ['PRODUCT.md', ['一句話', '使用者角色', '怎麼賺錢', '方案與限制', '不做的事', '設計約束']],
   ['ARCHITECTURE.md', ['技術棧', '目錄地圖', '外部服務與資料', '驗證指令', '不變的原則']],
+  ['UX.md', ['頁面地圖', '主要路徑', '設計原則', '來源']],
 ];
+const readUx = (root: string): string | undefined => {
+  try { return readFileSync(join(root, FLOW_DIR, 'UX.md'), 'utf8'); } catch { return undefined; }
+};
+/** The backticked identifier of each `- `x`` line under `## <heading>`, up to the next `## `. */
+const pagesUnder = (text: string, heading: string): string[] => {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => new RegExp(`^##\\s*${heading}\\s*$`).test(l));
+  if (start < 0) return [];
+  const body = lines.slice(start + 1);
+  const end = body.findIndex((l) => /^##\s/.test(l));
+  return (end < 0 ? body : body.slice(0, end)).flatMap((l) => {
+    const m = /^- `([^`]+)`/.exec(l);
+    return m ? [m[1]] : [];
+  });
+};
 const NOT_CODE = new Set(['node_modules', 'dist', 'build', 'docs', 'test', 'tests', '__tests__', 'coverage']);
 const ISSUE_CAP = 12;
 
@@ -81,6 +97,7 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
     if (miss.length) out.push(`${file}: missing heading ${miss.map((h) => `## ${h}`).join(', ')}`);
   };
   const features = listFeatures(root);
+  const ux = readUx(root);
   for (const slug of features) {
     const missing = FEATURE_FILES.filter((f) => !existsSync(join(root, FLOW_DIR, 'features', slug, f)));
     if (missing.length) out.push(`features/${slug}: missing ${missing.join(', ')}`);
@@ -118,6 +135,13 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
   for (const slug of features) {
     headings(`features/${slug}/SPEC.md`, ['Interface', 'Constraints', 'Internals']);
     headings(`features/${slug}/CONCEPT.md`, ['目的']);
+    // Without UX.md there is no page map to check against, so the CONCEPT pages are not compared.
+    if (ux !== undefined) {
+      let concept = '';
+      try { concept = readFileSync(join(root, FLOW_DIR, 'features', slug, 'CONCEPT.md'), 'utf8'); } catch { /* reported as a missing file above */ }
+      const map = pagesUnder(ux, '頁面地圖');
+      for (const page of pagesUnder(concept, '頁面')) if (!map.includes(page)) out.push(`features/${slug}/CONCEPT.md: page ${page} is not in UX.md ## 頁面地圖`);
+    }
     // An open task accepted end to end or by eye has no scenario to test against without ## Acceptance, so its test gets invented.
     // shortcut: `\be2e\b` also counts a unit test named e2e-helpers; keeping `test-e2e` and `e2e-ci` scripts matters more, and a false hit only lists this issue.
     const userFacing = tasks.some((t) => t.feature === slug && !t.done && (/\be2e\b|playwright|cypress/i.test(t.accept ?? '') || isManualAccept(t.accept)));
@@ -210,7 +234,10 @@ export function flowLines(root: string, lang: Lang = 'en', prototype = false): s
   };
 
   const counts = (['active', 'planned', 'done'] as const).filter((s) => rows.some((r) => r.status === s)).map((s) => `${rows.filter((r) => r.status === s).length} ${s}`);
-  const pending = rows.filter((r) => r.signoff !== 'approved').map((r) => `${r.slug} (concept ${r.signoff})`);
+  // UX.md is signed in build only; in prototype it stays draft and is not listed.
+  const ux = prototype ? undefined : readUx(root);
+  const uxPending = ux !== undefined && docStatus(ux) !== 'approved' ? [`UX.md (${docStatus(ux)})`] : [];
+  const pending = [...rows.filter((r) => r.signoff !== 'approved').map((r) => `${r.slug} (concept ${r.signoff})`), ...uxPending];
   const L = ['', ['Features', String(rows.length), ...counts, ...(pending.length ? [`sign-off pending: ${pending.join(', ')}`] : [])].join(' · ')];
 
   const readyCount = runnable.length + cleanup.length;

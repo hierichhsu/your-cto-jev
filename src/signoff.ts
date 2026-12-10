@@ -6,8 +6,8 @@ import { docStatus, FLOW_DIR } from './flow.js';
 import { maskSensitiveState } from './masker.js';
 
 // SPEC.md is not here: the CTO derives it from the signed CONCEPT, and tests and reviews judge it, not the user.
-export const SIGNOFF_DOCS = ['CONCEPT.md', 'PRODUCT.md', 'ARCHITECTURE.md'];
-const DOC_NAME = /\b(?:concept|product|architecture)\.md\b/i;
+export const SIGNOFF_DOCS = ['CONCEPT.md', 'PRODUCT.md', 'ARCHITECTURE.md', 'UX.md'];
+const DOC_NAME = /\b(?:concept|product|architecture|ux)\.md\b/i;
 const REVIEW = /^[\s>*+\-_`]*Review[*_`]*\s*:[*_`]*\s*(.*)$/;
 
 const lastReview = (lines: string[]) => lines.findLastIndex((l) => REVIEW.test(l));

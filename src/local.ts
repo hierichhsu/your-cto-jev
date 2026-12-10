@@ -9,7 +9,7 @@ import { isPlanned, isTestFile, readPlans } from './tests.js';
 // Checks that need no model: they run first, work without any API key, and cost nothing.
 // Blocking ones end the commit before Jev is asked; warnings are printed next to Jev's.
 
-export type LocalKind = 'protected_branch' | 'conflict_marker' | 'env_file' | 'big_file' | 'lock_drift' | 'flow_signoff' | 'flow_index_stale' | 'flow_dangling_after' | 'flow_duplicate_id' | 'flow_manual_bare' | 'flow_interface' | 'test_unplanned';
+export type LocalKind = 'protected_branch' | 'conflict_marker' | 'env_file' | 'big_file' | 'lock_drift' | 'flow_signoff' | 'flow_index_stale' | 'flow_dangling_after' | 'flow_duplicate_id' | 'flow_manual_bare' | 'flow_interface' | 'test_unplanned' | 'design_drift';
 export interface LocalFinding { kind: LocalKind; block: boolean; detail: string }
 
 const BIG_BYTES = 5 * 1024 * 1024;
@@ -135,6 +135,34 @@ function testUnplanned(root: string, rawDiff: string, cfg: CtoConfig): LocalFind
   } catch { return []; }
 }
 
+const DESIGN_DOCS = ['DESIGN.md', 'docs/DESIGN.md', 'docs/cto_jev/DESIGN.md'];
+
+/** Repo paths listed under UX.md's `## 來源`: each `- ` line that starts with a backticked path, up to the next `## `. */
+function designSources(ux: string): string[] {
+  const out: string[] = [];
+  let inSource = false;
+  for (const line of ux.split(/\r?\n/)) {
+    if (/^##\s/.test(line)) { inSource = /^##\s+來源\s*$/.test(line); continue; }
+    const m = /^- `([^`]+)`/.exec(line);
+    if (inSource && m) out.push(m[1]);
+  }
+  return out;
+}
+
+/**
+ * Warning, build only: the diff changes a file under UX.md's `## 來源` while neither UX.md nor a DESIGN.md changes.
+ * Never blocks. Missing or unreadable UX.md means no finding. Detail lists the first 3 files in diff order.
+ */
+function designDrift(root: string, touched: Set<string>, cfg: CtoConfig): LocalFinding[] {
+  if (cfg.stage !== 'build') return [];
+  try {
+    const sources = designSources(readFileSync(join(root, FLOW_DIR, 'UX.md'), 'utf8'));
+    const hit = [...touched].filter((f) => sources.some((s) => inScope(f, s)));
+    if (!hit.length || [`${FLOW_DIR}/UX.md`, ...DESIGN_DOCS].some((f) => touched.has(f))) return [];
+    return [{ kind: 'design_drift', block: false, detail: hit.slice(0, 3).join(', ') + (hit.length > 3 ? ', …' : '') }];
+  } catch { return []; }
+}
+
 /** Local findings for a diff about to be committed on `branch`. The raw diff: lock files are part of the question here. */
 export function localCommitChecks(rawDiff: string, cfg: CtoConfig, root: string, branch = currentBranch(root)): LocalFinding[] {
   const out: LocalFinding[] = [];
@@ -155,7 +183,7 @@ export function localCommitChecks(rawDiff: string, cfg: CtoConfig, root: string,
     const depChange = splitFiles(rawDiff).some((s) => pkgs.some((p) => s.includes(` b/${p}\n`)) && DEP_LINE.test(s));
     if (depChange) out.push({ kind: 'lock_drift', block: false, detail: lockInRepo });
   }
-  out.push(...flowSignoff(root, touched), ...flowIndex(root, touched), ...flowInterface(root, rawDiff), ...testUnplanned(root, rawDiff, cfg));
+  out.push(...flowSignoff(root, touched), ...flowIndex(root, touched), ...flowInterface(root, rawDiff), ...testUnplanned(root, rawDiff, cfg), ...designDrift(root, touched, cfg));
   return out;
 }
 
