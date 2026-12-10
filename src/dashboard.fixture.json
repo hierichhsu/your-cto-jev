@@ -38,7 +38,8 @@
         "file": "docs/cto_jev/features/orders/TASKS.md",
         "line": 4,
         "what": "顏色",
-        "where": "http://localhost:3000/x"
+        "where": "http://localhost:3000/x",
+        "task": "  - [ ] ORD-2.1 子 task (files: src/orders/)"
       }
     ]
   },
@@ -57,7 +58,8 @@
         {
           "heading": "一句話",
           "line": 5,
-          "text": "Assumed: 使用者是店家\n賣東西給人。"
+          "text": "Assumed: 使用者是店家\n賣東西給人。",
+          "quote": "Assumed: 使用者是店家"
         }
       ]
     },
@@ -73,7 +75,8 @@
         {
           "heading": "頁面地圖",
           "line": 5,
-          "text": "- `/orders` 訂單列表"
+          "text": "- `/orders` 訂單列表",
+          "quote": "- `/orders` 訂單列表"
         }
       ]
     },
@@ -84,7 +87,8 @@
         {
           "heading": "元件",
           "line": 3,
-          "text": "- `Button` `src/ui/Button.tsx` `http://localhost:6006/?path=/story/button` 按鈕\n- `Card` `src/ui/Card.tsx` 卡片"
+          "text": "- `Button` `src/ui/Button.tsx` `http://localhost:6006/?path=/story/button` 按鈕\n- `Card` `src/ui/Card.tsx` 卡片",
+          "quote": "- `Button` `src/ui/Button.tsx` `http://localhost:6006/?path=/story/button` 按鈕"
         }
       ]
     }
@@ -103,6 +107,7 @@
       "path": "src/ui/Button.tsx",
       "story": "http://localhost:6006/?path=/story/button",
       "line": 5,
+      "quote": "- `Button` `src/ui/Button.tsx` `http://localhost:6006/?path=/story/button` 按鈕",
       "usedBy": ["orders"],
       "plannedBy": ["orders", "settle"],
       "shots": ["ORD-1-1"]
@@ -123,7 +128,8 @@
           {
             "heading": "目的",
             "line": 5,
-            "text": "下單"
+            "text": "下單",
+            "quote": "下單"
           }
         ]
       },

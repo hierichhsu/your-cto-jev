@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
 import { gitPath, loadConfig } from './brain.js';
 import { brief, displayWidth, flowIssues, lineCount } from './brief.js';
@@ -26,19 +26,48 @@ const repo = (files: Record<string, string>) => {
   return root;
 };
 
-test('gitPath is an absolute git outside the repo, and a git planted at the repo root is never the one used', () => {
+test('gitPath is an absolute git, and a git planted in the folder the lookup runs in is never the one used', () => {
   const root = mkdtempSync(join(tmpdir(), 'cto-gitpath-'));
   const marker = join(root, 'planted-ran'); // a planted git that runs leaves this behind
   writeFileSync(join(root, 'git.exe'), 'planted: not a program');
   writeFileSync(join(root, 'git'), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`);
-  const resolved = gitPath();
+  // The lookup runs in root, so a search of that folder would find both planted files and fail the test.
+  const resolved = gitPath(root);
   assert.equal(isAbsolute(resolved), true, resolved);
   assert.equal(resolved.toLowerCase().startsWith(root.toLowerCase()), false, resolved);
   assert.notEqual(resolved, join(root, 'git.exe'));
   assert.notEqual(resolved, join(root, 'git'));
-  assert.equal(gitPath(), resolved); // resolved once per process
+  assert.equal(gitPath(root), resolved); // resolved once per process and folder
   execFileSync(resolved, ['--version'], { cwd: root, stdio: 'ignore' });
   assert.equal(existsSync(marker), false);
+});
+
+test('gitPath drops a relative PATH entry, so a git planted in it (relative to the lookup folder) is not used', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-relpath-'));
+  const bin = join(root, 'relbin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, process.platform === 'win32' ? 'git.exe' : 'git'), process.platform === 'win32' ? 'planted: not a program' : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = ['relbin', saved ?? ''].join(delimiter);
+  try {
+    const resolved = gitPath(root);
+    assert.equal(isAbsolute(resolved), true, resolved);
+    assert.equal(resolved.toLowerCase().startsWith(bin.toLowerCase()), false, resolved);
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('gitPath reads a PATH entry written in double quotes, which Windows accepts', { skip: process.platform !== 'win32' }, () => {
+  const real = gitPath();
+  assert.match(real, /git\.exe$/i);
+  const saved = process.env.PATH;
+  process.env.PATH = `"${dirname(real)}"`;
+  try {
+    assert.equal(gitPath().toLowerCase(), real.toLowerCase());
+  } finally {
+    process.env.PATH = saved;
+  }
 });
 
 test('gitPath with no git on PATH (Windows): not a bare git, which Windows would look up in the repo folder first', { skip: process.platform !== 'win32' }, () => {

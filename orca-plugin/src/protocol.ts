@@ -12,6 +12,10 @@ declare module 'orca' {
     open: { input: OpenInput; output: OpenOutput }
     focus: { input: FocusInput; output: FocusOutput }
   }
+  interface PluginPanelEvents {
+    // The worker posts it after a sign succeeds, so the sidebar drops the doc from its list at once.
+    signed: { id: string }
+  }
 }
 
 export type Lang = 'zh-TW' | 'en'
@@ -21,16 +25,16 @@ export type Worktree = { id: string; name: string; branch: string | null; path: 
 export type WorktreesOutput = { worktrees: Worktree[] }
 
 // `cto dashboard --json` (full mode). `--pending` fills only the fields shared with `pending` and `handled`.
-export type Section = { heading: string; line: number; text: string }
+export type Section = { heading: string; line: number; text: string; quote: string | null }
 export type Doc = { path: string; status: string | null; sections: Section[] }
 export type SignoffDraft = { path: string; name: string; status: string; hash: string; text: string }
 export type Found = { file: string; line: number; text: string }
-export type ManualItem = { id: string; feature: string; file: string; line: number; what: string; where: string | null }
+export type ManualItem = { id: string; feature: string; file: string; line: number; what: string; where: string | null; task: string }
 export type DashboardPending = { signoff: SignoffDraft[]; assumed: Found[]; leftForUser: Found[]; manual: ManualItem[] }
 export type Handled = { id: string; where: string; at: string }
 export type Page = { id: string; line: number; text: string; features: string[] }
 export type Component = {
-  name: string; path: string; story: string | null; line: number; usedBy: string[]; plannedBy: string[]; shots: string[]
+  name: string; path: string; story: string | null; line: number; quote: string | null; usedBy: string[]; plannedBy: string[]; shots: string[]
 }
 export type TaskState = 'ready' | 'blocked' | 'parent' | 'done'
 export type TaskView = {

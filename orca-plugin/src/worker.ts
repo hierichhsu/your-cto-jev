@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, sep } from 'node:path';
 import type { OrcaWorkerApi, PluginEvents } from 'orca/worker';
 import type {
-  Dashboard, DataGetOutput, DashboardPending, Handled, InboxItem, ItemDraft, Lang, Worktree,
+  Dashboard, DataGetOutput, DashboardPending, Handled, InboxItem, InboxKind, ItemDraft, Lang, Worktree,
 } from './protocol';
 
 const CTO_TIMEOUT_MS = 20_000;
@@ -17,7 +17,14 @@ const HANDLED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const INBOX = 'inbox';
 const SIGN_PATH = /^docs\/cto_jev\/(PRODUCT|ARCHITECTURE|UX)\.md$|^docs\/cto_jev\/features\/[A-Za-z0-9._-]+\/CONCEPT\.md$/;
 const ID_CHARS = '0123456789abcdefghijklmnopqrstuvwxyz';
-const TASK_ID = /^[\w.-]+$/;
+// Bounded, so the task id cannot push a manual message over SEND_MAX.
+const TASK_ID = /^[\w.-]{1,64}$/;
+const KINDS = new Set<InboxKind>(['comment', 'assumed', 'leftForUser', 'manual']);
+// Text and quote sent from the panel or the editor are capped: a terminal line this long is not a reply.
+// Orca's terminal.sendText takes at most 4,096 characters; the cto header and tail need the rest.
+const MAX_TEXT = 3_500;
+// The most terminal.sendText takes in one call.
+const SEND_MAX = 4_096;
 
 export type RunResult = { code: number | null; stdout: string; tooLarge: boolean; timedOut: boolean };
 export type Runner = (file: string, args: string[], opts: { cwd: string; shell: boolean }) => Promise<RunResult>;
@@ -55,8 +62,9 @@ function limiter(max: number) {
 // Input from the panel is untrusted: a file must stay inside the repo and not climb out with `..`.
 const relativeInside = (f: string) => f !== '' && !isAbsolute(f) && !/^[A-Za-z]:/.test(f) && !f.split(/[\\/]/).includes('..');
 const newId = () => 'c' + Array.from(randomBytes(8), (b) => ID_CHARS[b % ID_CHARS.length]).join('');
-// Every C0 control, DEL, U+0085, U+2028 and U+2029. Built from char codes: a typed \u escape can come out as the literal character.
-const CONTROL_CLASS = `${String.fromCharCode(0)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f, 0x85, 0x2028, 0x2029)}`;
+// C0 controls, DEL, C1 controls, U+2028/2029, bidi overrides and isolates. Built from char codes: a typed \u escape can come out as the literal character.
+const CONTROL_CLASS = [[0, 0x1f], [0x7f, 0x9f], [0x2028, 0x2029], [0x202a, 0x202e], [0x2066, 0x2069]]
+  .map(([a, b]) => `${String.fromCharCode(a)}-${String.fromCharCode(b)}`).join('');
 const CONTROL_ONE = new RegExp(`[${CONTROL_CLASS}]`);
 const CONTROL_ALL = new RegExp(`[${CONTROL_CLASS}]`, 'g');
 // The text goes into one terminal line: a control key (Enter, Tab, ESC, Ctrl-C) would act in the terminal, and 「」| are the message's own delimiters.
@@ -64,7 +72,8 @@ const clean = (s: string) => s.replace(CONTROL_ALL, ' ').replace(/[「」]/g, '"
 // Files the worker reads to place a reply: a regular file of at most `max` bytes; anything else is null.
 const MAX_NOTE_FILE = 1_000_000;
 async function readBounded(path: string, max: number): Promise<Buffer | null> {
-  const h = await fs.open(path, 'r').catch(() => null);
+  // O_NONBLOCK: a FIFO would block a plain open until a writer appears; the fstat below then refuses it.
+  const h = await fs.open(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK).catch(() => null);
   if (!h) return null;
   try {
     const st = await h.stat();
@@ -75,12 +84,15 @@ async function readBounded(path: string, max: number): Promise<Buffer | null> {
   } finally { await h.close(); }
 }
 // The first cto on PATH, from absolute PATH entries only: a bare name or a relative entry would search the cwd first.
-async function findCtoBin(): Promise<string | undefined> {
-  const name = process.platform === 'win32' ? 'cto.cmd' : 'cto';
+// Windows: the npm shim cto.cmd and a standalone cto.exe (bun, volta) both count, in PATH order.
+export async function findCtoBin(platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+  const names = platform === 'win32' ? ['cto.cmd', 'cto.exe'] : ['cto'];
   for (const dir of (process.env.PATH ?? '').split(delimiter)) {
     if (!isAbsolute(dir)) continue;
-    const p = join(dir, name);
-    if (await fs.stat(p).then((s) => s.isFile(), () => false)) return p;
+    for (const name of names) {
+      const p = join(dir, name);
+      if (await fs.stat(p).then((s) => s.isFile(), () => false)) return p;
+    }
   }
   return undefined;
 }
@@ -99,9 +111,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   const lookupCto = async (): Promise<Cto | undefined> => {
     const bin = await findCtoBin();
     if (!bin) return undefined;
-    // Windows runs a .cmd shim through cmd.exe; the path is absolute and quoted, so cmd never searches the cwd.
-    const win = process.platform === 'win32';
-    const r = await runCto(win ? `"${bin}"` : bin, ['dashboard', '--json'], dirname(bin), win);
+    // Only the .cmd shim needs cmd.exe; the path is absolute and quoted, so cmd never searches the cwd. A .exe runs directly.
+    const shell = process.platform === 'win32' && bin.endsWith('.cmd');
+    const r = await runCto(shell ? `"${bin}"` : bin, ['dashboard', '--json'], dirname(bin), shell);
     if (r.code !== 0) return undefined;
     try {
       const j = JSON.parse(r.stdout) as { node?: unknown; entry?: unknown };
@@ -217,14 +229,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!target) return [];
     const unsent = (await readInbox()).filter((it) => it.workspace === ws && it.sentAt === null);
     if (unsent.length === 0) return [];
-    const text = await messageFor(wt, known.get(wt.id)?.lang ?? 'en', unsent);
+    // After an Orca restart nothing is known yet: read the language first, and send nothing in English to a zh-TW worktree.
+    if (known.get(wt.id)?.lang === undefined) await readDashboard(wt, false);
+    const lang = known.get(wt.id)?.lang;
+    if (lang === undefined) return [];
+    // One message must fit terminal.sendText: take items in order while it does; the rest go on the agent's next `done`.
+    const batch: InboxItem[] = [];
+    let text = '';
+    for (const it of unsent) {
+      const next = await messageFor(wt, lang, [...batch, it]);
+      if (next.length > SEND_MAX && batch.length > 0) break;
+      batch.push(it);
+      text = next;
+    }
     // Reading the files took time: the same terminal must still be done in the same turn right before the text goes in.
     let now: Agent[];
     try { now = (await orca.host.call('agents.list', { workspaceId: ws })).agents; } catch { return []; }
     if (!now.some((a) => a.terminalId === target.terminalId && a.state === 'done' && a.stateStartedAt === target.stateStartedAt)) return [];
     const { accepted } = await orca.host.call('terminal.sendText', { terminalId: target.terminalId, text, enter: true });
     if (!accepted) return [];
-    const ids = unsent.map((it) => it.id);
+    const ids = batch.map((it) => it.id);
     const title = target.title ?? target.terminalId;
     await mutateInbox((items) => {
       for (const it of items) {
@@ -272,7 +296,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     const c = await findCto();
     if (!c) return { error: 'failed', detail: 'cto not found' };
     const r = await runCto(c.node, [c.entry, 'dashboard', 'sign', path, hash], wt.path);
-    if (r.code === 0) return { ok: true };
+    if (r.code === 0) {
+      orca.panels.post('signed', { id: wt.id });
+      return { ok: true };
+    }
     if (r.code === 2) return { error: 'changed', detail: 'the doc changed since it was read' };
     if (r.code === 3 || r.code === 4) return { error: 'refused', detail: `cto refused the sign (exit ${r.code})` };
     return { error: 'failed', detail: r.timedOut ? 'cto timed out' : `cto exited with ${r.code}` };
@@ -284,7 +311,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     // A file or line reaches the terminal, so both are checked here: no control characters, and a line is a positive integer.
     const fileOk = item.file === null || (relativeInside(item.file) && !CONTROL_ONE.test(item.file));
     const lineOk = item.line === null || (Number.isInteger(item.line) && item.line > 0);
-    if (!wt || text === '' || !fileOk || !lineOk) return { error: 'refused' };
+    // quote is a string or null: anything else would break every later send of this worktree.
+    const quoteOk = item.quote === null || typeof item.quote === 'string';
+    // The file is sent with the text, so both count: a long path must not push one message over SEND_MAX and block the queue.
+    const sizeOk = text.length + (typeof item.file === 'string' ? item.file.length : 0) <= MAX_TEXT && (item.quote ?? '').length <= MAX_TEXT;
+    if (!wt || text === '' || !KINDS.has(item.kind) || !quoteOk || !sizeOk || !fileOk || !lineOk) return { error: 'refused' };
     const added = await addItem(wt.id, { ...item, text });
     const sent = await sendPending(wt.id);
     return { ok: true, sent: sent.includes(added.id) };
@@ -293,7 +324,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('manual', async ({ id, taskId, ok, text }) => {
     const wt = await worktreeById(id);
     const note = (text ?? '').trim();
-    if (!wt || !TASK_ID.test(taskId) || (!ok && note === '')) return { error: 'refused' };
+    if (!wt || !TASK_ID.test(taskId) || (!ok && note === '') || note.length > MAX_TEXT) return { error: 'refused' };
     const lang = known.get(wt.id)?.lang ?? 'en';
     const message = ok
       ? (lang === 'en' ? `${taskId} manual confirmed` : `${taskId} manual 已確認`)
@@ -316,7 +347,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     } catch { return { error: 'refused', path }; }
     if (!real.startsWith(root + sep)) return { error: 'refused', path };
     // One handle: the size is checked on it, then at most MAX_SHOT+1 bytes are read from the same file.
-    const h = await fs.open(real, 'r').catch(() => null);
+    const h = await fs.open(real, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK).catch(() => null);
     if (!h) return { error: 'refused', path };
     try {
       const st = await h.stat();

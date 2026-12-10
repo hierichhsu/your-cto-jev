@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { freshErrors, gitPath, loadBrain, loadConfig, type Brain } from './brain.js';
-import { componentUsage, componentsOf, specComponents } from './components.js';
+import { componentUsage, componentsOf, specComponents, type ComponentUse } from './components.js';
 import { FEATURE_FILES, FLOW_DIR, docStatus, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
@@ -86,7 +86,7 @@ const NOT_CODE = new Set(['node_modules', 'dist', 'build', 'docs', 'test', 'test
 const ISSUE_CAP = 12;
 
 /** Consistency problems in the flow docs, one per line, in `lang` (English by default; the zh-TW strings are the only localized ones). Empty when the repo does not use the flow or all is well. */
-export function flowIssues(root: string, lang: Lang = 'en'): string[] {
+export function flowIssues(root: string, lang: Lang = 'en', usage?: ComponentUse[]): string[] {
   if (!existsSync(join(root, FLOW_DIR, 'features'))) return [];
   const out: string[] = [];
   const testPlan = loadConfig(root).test_plan;
@@ -99,10 +99,15 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
   };
   const features = listFeatures(root);
   const ux = readUx(root);
-  // A component check needs DESIGN.md's ## 元件; the done check also needs each component's imports (componentUsage).
+  // A component check needs DESIGN.md's ## 元件; the done check reads imports only of done features whose SPEC names a component.
+  // A caller that already has the full componentUsage (the dashboard) passes it, so the (files:) scopes are walked once.
   const design = componentsOf(root);
-  const usage = design ? componentUsage(root) : [];
-  const done = new Set(usage.length ? featureIndex(root).filter((r) => r.status === 'done').map((r) => r.slug) : []);
+  const namesComponent = (slug: string) => {
+    try { return specComponents(readFileSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md'), 'utf8')).length > 0; } catch { return false; }
+  };
+  const doneNamed = design ? featureIndex(root).filter((r) => r.status === 'done' && namesComponent(r.slug)).map((r) => r.slug) : [];
+  const comps = usage ?? (design ? componentUsage(root, doneNamed) : []);
+  const done = new Set(doneNamed);
   for (const slug of features) {
     const missing = FEATURE_FILES.filter((f) => !existsSync(join(root, FLOW_DIR, 'features', slug, f)));
     if (missing.length) out.push(`features/${slug}: missing ${missing.join(', ')}`);
@@ -154,7 +159,7 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
     try { spec = readFileSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md'), 'utf8'); } catch { /* reported as a missing file above */ }
     if (design) {
       for (const name of specComponents(spec)) if (!design.some((c) => c.name === name)) out.push(`features/${slug}/SPEC.md: component ${name} is not in DESIGN.md ## 元件`);
-      for (const c of usage) if (c.plannedBy.includes(slug) && done.has(slug) && !c.usedBy.includes(slug)) out.push(`features/${slug}: component ${c.name} is in SPEC 元件: but not imported`);
+      for (const c of comps) if (c.plannedBy.includes(slug) && done.has(slug) && !c.usedBy.includes(slug)) out.push(`features/${slug}: component ${c.name} is in SPEC 元件: but not imported`);
     }
     if (userFacing && spec && !/^##\s*Acceptance\s*$/m.test(spec)) out.push(`features/${slug}/SPEC.md: open user-facing tasks but no ## Acceptance scenarios to test`);
     // Only a command-accepted open task asks for a plan; a SPEC that is missing is the missing-file check's issue.

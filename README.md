@@ -346,6 +346,8 @@ If you use the Orca desktop app, cto ships a plugin that lays out the flow of ev
 orca plugin install "$(npm root -g)/your-cto-jev/orca-plugin"
 ```
 
+`$(npm root -g)` is the global npm folder, so this path holds only for an npm global install. For any other install, give `orca plugin install` the `orca-plugin` folder of the installed cto package.
+
 The first run installs nothing. It stops with `approval_required` and lists what the plugin may access. If you agree, run the command it prints, which is the same line with `--approve <fingerprint>` added. The plugin version always equals the cto version. A test fails if they drift apart.
 
 - **Sidebar, 待你處理 / Waiting on you.** It lists, per worktree:
@@ -361,13 +363,13 @@ The first run installs nothing. It stops with `approval_required` and lists what
   - each draft doc in full, with Approve under it
   - tabs: Features, page map, components, Product, Architecture, screenshots
 - **Approve.** It signs the version on screen. If the doc changed since you read it, nothing is signed and you are asked to read it again. Signing from the plugin and from a chat menu count the same.
-- **Comments.** Each comment carries its source (file and line) and is stored until the worktree's agent has finished its turn. Then the plugin types it into that agent's terminal. It never types while the agent is working or waiting at a menu or a permission prompt. The agent receives the source, your words and a fixed cto header, never text quoted from the docs.
+- **Comments.** Each comment carries its source (file and line) and is stored until the worktree's agent has finished its turn. Then the plugin types it into that agent's terminal. It does not type while the agent is working or waiting at a menu. A permission prompt has not been tested: the plugin relies on Orca not reporting that state as `done`. The agent receives the source, your words and a fixed cto header, never text quoted from the docs.
 - **One write.** Approve is the only edit the plugin makes: it sets the doc's `Status:` line through cto. The plugin cannot tick tasks or change any other text.
 
-The sign command is meant for you, not the agent. cto has two checks against an agent running it:
+The sign command (`cto dashboard sign`) is meant for you, not the agent. cto has two checks against an agent running it:
 
 - In Claude Code, cto's hook blocks the usual ways of running the command.
-- cto refuses to sign when the shell carries an agent's environment marker. Claude Code, Codex, Gemini CLI and Cursor each set one.
+- cto refuses to sign when the shell has one of these variables set to a non-empty value: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `GEMINI_CLI`, `CURSOR_AGENT`. The list is the names cto looks for. `CODEX_SANDBOX` may be set only inside Codex's sandbox, so a Codex shell outside it may not be refused by this check.
 
 Both checks catch the obvious route, not a determined agent.
 

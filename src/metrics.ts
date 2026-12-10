@@ -114,17 +114,19 @@ export function reviewSections(text: string): { heading: string; start: number; 
   return sections;
 }
 
-/** Dated `## ` sections with at least one count line, in file order. */
+/** Dated `## ` sections with at least one count line, in file order: the reviews parseReviews counts. */
+export function reviewEntries(text: string): { heading: string; start: number; lines: string[] }[] {
+  return reviewSections(text).filter((s) => DATE.test(s.heading) && s.lines.some((l) => COUNT_LINE.test(l)));
+}
+
 function parseReviews(text: string): { heading: string; review: Review }[] {
   const out: { heading: string; review: Review }[] = [];
-  for (const { heading, lines } of reviewSections(text)) {
-    const date = DATE.exec(heading)?.[0];
-    const counts = lines.filter((l) => COUNT_LINE.test(l));
-    if (!date || counts.length === 0) continue;
+  for (const { heading, lines } of reviewEntries(text)) {
+    const date = DATE.exec(heading)?.[0] ?? '';
     let rounds = 0;
     let p1 = 0;
     let p23 = 0;
-    for (const l of counts) {
+    for (const l of lines.filter((l) => COUNT_LINE.test(l))) {
       const c = countLine(l);
       rounds += c.rounds;
       p1 += c.p1;

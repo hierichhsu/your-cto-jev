@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -78,6 +78,74 @@ test('componentUsage: a file outside the (files:) scope does not count, and a fi
   assert.deepEqual(componentUsage(root).find((c) => c.name === 'Button')?.usedBy, ['A']);
 });
 
+test('componentUsage: a (files: .) or (files: ./) scope reads the whole repo', () => {
+  for (const scope of ['.', './']) {
+    const root = repo({
+      'DESIGN.md': DESIGN,
+      [`${F}/A/TASKS.md`]: `- [ ] A-1 List (files: ${scope})\n`,
+      'src/orders/List.tsx': "import { Button } from '../ui/Button'\n",
+    });
+    assert.deepEqual(componentUsage(root).find((c) => c.name === 'Button')?.usedBy, ['A'], scope);
+    // The repo reached through a link is still read whole: only links inside the scope are not followed.
+    const link = `${root}-link`;
+    symlinkSync(root, link, 'junction');
+    assert.deepEqual(componentUsage(link).find((c) => c.name === 'Button')?.usedBy, ['A'], `${scope} through a link`);
+  }
+});
+
+test('componentUsage: a code file over 1 MB is not read for imports; one under it still counts', () => {
+  const big = `import { Button } from '../ui/Button'\n${'x'.repeat(1_000_000)}`;
+  const root = repo({
+    'DESIGN.md': DESIGN,
+    [`${F}/A/TASKS.md`]: '- [ ] A-1 List (files: src/a/)\n',
+    'src/a/Big.ts': big,
+  });
+  assert.deepEqual(componentUsage(root).find((c) => c.name === 'Button')?.usedBy, []);
+  writeFileSync(join(root, 'src/a/Big.ts'), "import { Button } from '../ui/Button'\n");
+  assert.deepEqual(componentUsage(root).find((c) => c.name === 'Button')?.usedBy, ['A']);
+});
+
+test('componentUsage: a (files:) scope outside the repo is not read, relative or absolute; a symlinked folder is not followed, and a loop ends', () => {
+  // base/repo is the repo; base/sibling is a folder outside it that imports Card, which only the outside scope or a link could reach.
+  const base = mkdtempSync(join(tmpdir(), 'cto-scope-'));
+  const root = join(base, 'repo');
+  const sibling = join(base, 'sibling');
+  mkdirSync(join(root, 'src', 'a'), { recursive: true });
+  mkdirSync(join(root, F, 'A'), { recursive: true });
+  mkdirSync(sibling);
+  writeFileSync(join(root, 'DESIGN.md'), DESIGN);
+  writeFileSync(join(root, 'src', 'a', 'List.tsx'), "import { Button } from '../ui/Button'\n");
+  writeFileSync(join(sibling, 'Page.tsx'), "import { Card } from '../ui/Card'\n");
+  const tasks = (files: string) => writeFileSync(join(root, F, 'A', 'TASKS.md'), `- [ ] A-1 X (files: ${files})\n`);
+  const usedBy = (name: string) => componentUsage(root).find((c) => c.name === name)?.usedBy;
+
+  tasks('src/');
+  assert.deepEqual(usedBy('Button'), ['A'], 'positive control: a scope inside the repo is read');
+  tasks('../sibling/');
+  assert.deepEqual(usedBy('Card'), [], 'relative scope above the repo');
+  tasks(`${sibling.replace(/\\/g, '/')}/`);
+  assert.deepEqual(usedBy('Card'), [], 'absolute scope');
+  tasks('src/');
+  symlinkSync(sibling, join(root, 'src', 'link'), 'junction');
+  symlinkSync(join(root, 'src'), join(root, 'src', 'loop'), 'junction');
+  assert.deepEqual(usedBy('Card'), [], 'a symlinked folder is not followed');
+  assert.deepEqual(usedBy('Button'), ['A'], 'the loop ends and the real file still counts');
+});
+
+test('componentUsage: scan limits the features whose (files:) are read; a feature outside it gets no usedBy', () => {
+  const root = repo({
+    'DESIGN.md': DESIGN,
+    [`${F}/A/TASKS.md`]: '- [ ] A-1 List (files: src/a/)\n',
+    [`${F}/B/TASKS.md`]: '- [ ] B-1 Page (files: src/b/)\n',
+    'src/a/List.tsx': "import { Button } from '../ui/Button'\n",
+    'src/b/Page.tsx': "import { Button } from '../ui/Button'\n",
+  });
+  const usedBy = (scan?: string[]) => componentUsage(root, scan).find((c) => c.name === 'Button')?.usedBy.slice().sort();
+  assert.deepEqual(usedBy(), ['A', 'B']);
+  assert.deepEqual(usedBy(['A']), ['A']);
+  assert.deepEqual(usedBy([]), []);
+});
+
 test('componentUsage: plannedBy is the features whose SPEC 元件: line names the component; story is the DESIGN.md URL or null', () => {
   const root = repo({
     'DESIGN.md': DESIGN,
@@ -89,7 +157,6 @@ test('componentUsage: plannedBy is the features whose SPEC 元件: line names th
   assert.deepEqual(button?.plannedBy, ['B']);
   assert.deepEqual(button?.usedBy, []);
   assert.equal(button?.story, 'http://localhost:6006/?path=/story/button');
-  assert.equal(usage.find((c) => c.name === 'Card')?.story, null);
   assert.deepEqual(usage.find((c) => c.name === 'Card')?.plannedBy, []);
 });
 

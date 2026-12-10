@@ -9,8 +9,8 @@ import { componentUsage, designDocPath, type ComponentUse } from './components.j
 import { docStatus, featureIndex, FLOW_DIR, loadTasks, openTasks, type FeatureRow, type Task } from './flow.js';
 import { signDocs } from './hooks.js';
 import { detectLang, type Lang } from './i18n.js';
-import { LEFT_ITEM, LEFT_START, reviewSections } from './metrics.js';
-import { docHash, docName, signoffDoc, signoffDocPaths } from './signoff.js';
+import { LEFT_ITEM, LEFT_START, reviewEntries, reviewSections } from './metrics.js';
+import { docHash, docName, protectedText, signoffDoc, signoffDocPaths } from './signoff.js';
 import { isManualAccept, lookText } from './turn.js';
 
 // `cto dashboard --json` data: what the Orca plugin and the cto view show. `dashboardData` is read-only (only sign and done write), Jev is not
@@ -18,24 +18,22 @@ import { isManualAccept, lookText } from './turn.js';
 
 const SCHEMA = 1;
 const DOC_CHARS = 20_000;
-const DATE = /\d{4}-\d{2}-\d{2}/;
-// metrics.ts keeps these two private; they are the test parseReviews uses to pick a dated, counted section. Keep in step.
-const COUNT_LINE = /^\s*- (?:Round \d+|第\s*\d+\s*輪)/;
 const SHOT_DIR = /^(.+)-(\d+)$/;
 const SHOT_URL = /^(\d+)\s+(\S+)/;
 const SHOT_PNG = /^(\d+)-(\d+)\.png$/;
 
 type Stage = 'prototype' | 'build';
-export interface Section { heading: string; line: number; text: string }
+export interface Section { heading: string; line: number; text: string; quote: string | null }
 export interface Doc { path: string; status: string | null; sections: Section[] }
 export interface Draft { path: string; name: string; status: string; hash: string; text: string }
 export interface Found { file: string; line: number; text: string }
-export interface Manual { id: string; feature: string; file: string; line: number; what: string; where: string | null }
+export interface Manual { id: string; feature: string; file: string; line: number; what: string; where: string | null; task: string }
 export interface Pending { signoff: Draft[]; assumed: Found[]; leftForUser: Found[]; manual: Manual[] }
 export interface Handled { id: string; where: string; at: string }
 export interface Shot { name: string; task: string; round: number; urls: { n: number; url: string; files: { path: string; width: number; bytes: number }[] }[] }
 export interface Page { id: string; line: number; text: string; features: string[] }
-export interface Component { name: string; path: string; story: string | null; line: number; usedBy: string[]; plannedBy: string[]; shots: string[] }
+// `quote` is the raw DESIGN.md entry line: the worker finds it again when the entry has moved.
+export interface Component { name: string; path: string; story: string | null; line: number; quote: string | null; usedBy: string[]; plannedBy: string[]; shots: string[] }
 export interface Feature extends FeatureRow {
   concept: Doc | null;
   pages: string[];
@@ -49,6 +47,7 @@ export interface Dashboard {
   pages?: Page[]; components?: Component[]; features?: Feature[]; shotsDir?: string; screenshots?: Shot[]; issues?: string[];
 }
 
+
 const conceptOf = (slug: string) => `${FLOW_DIR}/features/${slug}/CONCEPT.md`;
 
 /** The cto shots folder of one worktree. Outside .git, so the agent's Write and shell can reach it. `.native` turns a Windows 8.3 short path into the long one, so every spelling of the root hashes alike. */
@@ -61,6 +60,9 @@ function gitInfo(cwd: string): { root: string; branch: string | null } | undefin
   catch { return undefined; }
 }
 
+/** The git toplevel as dashboardData resolves it, so a cwd in a subfolder names the same repo; the cwd itself outside git. */
+const toplevelOf = (cwd: string) => gitInfo(cwd)?.root ?? cwd;
+
 /** undefined when the file is absent. Any other read error propagates, so the part that reads it can name the field. */
 function readOpt(root: string, rel: string): string | undefined {
   try { return readFileSync(join(root, rel), 'utf8'); }
@@ -71,7 +73,8 @@ const clip = (s: string) => (s.length > DOC_CHARS ? `${s.slice(0, DOC_CHARS)}…
 const docFrom = (path: string, text: string, status = true): Doc => ({
   path,
   status: status ? docStatus(text) : null,
-  sections: reviewSections(text).map((s) => ({ heading: s.heading, line: s.start, text: clip(s.lines.join('\n').trim()) })),
+  // `quote` is the first non-blank line as written: `text` is trimmed, so an indented first line would not match the file.
+  sections: reviewSections(text).map((s) => ({ heading: s.heading, line: s.start, text: clip(s.lines.join('\n').trim()), quote: s.lines.find((l) => l.trim() !== '') ?? null })),
 });
 const docAt = (root: string, path: string, status = true): Doc | null => {
   const text = readOpt(root, path);
@@ -91,7 +94,8 @@ function signoffDrafts(root: string, stage: Stage, rows: FeatureRow[], issues: s
     if (text === undefined) return [];
     const status = docStatus(text);
     if (status === 'missing') issues.push(`${path}: no Status line`);
-    return status === 'draft' ? [{ path, name: docName(path), status, hash: docHash(root, path), text }] : [];
+    // Hashed from the text just read: an edit between two reads would pair the old text with a new hash, and Approve would sign unseen text.
+    return status === 'draft' ? [{ path, name: docName(path), status, hash: createHash('sha256').update(protectedText(text)).digest('hex'), text }] : [];
   });
 }
 
@@ -112,9 +116,7 @@ function assumedLines(root: string, stage: Stage, rows: FeatureRow[]): Found[] {
 function leftForUser(root: string, rows: FeatureRow[]): Found[] {
   return rows.flatMap((row) => {
     const file = `${FLOW_DIR}/features/${row.slug}/REVIEW.md`;
-    const last = reviewSections(readOpt(root, file) ?? '')
-      .filter((s) => DATE.test(s.heading) && s.lines.some((l) => COUNT_LINE.test(l)))
-      .at(-1);
+    const last = reviewEntries(readOpt(root, file) ?? '').at(-1);
     if (!last) return [];
     let inLeft = false;
     return last.lines.flatMap((l, i) => {
@@ -127,12 +129,20 @@ function leftForUser(root: string, rows: FeatureRow[]): Found[] {
   });
 }
 
-/** Unchecked tasks whose acceptance is manual. ` @ ` splits what to look at from where; the last one wins. */
-function manualItems(tasks: Task[]): Manual[] {
+/** Unchecked tasks whose acceptance is manual. ` @ ` splits what to look at from where; the last one wins. `task` is the raw task line. */
+function manualItems(root: string, tasks: Task[]): Manual[] {
+  const files = new Map<string, string[]>();
+  const rawLine = (file: string, line: number) => {
+    if (!files.has(file)) files.set(file, (readFile(root, file) ?? '').split(/\r?\n/));
+    return files.get(file)![line - 1] ?? '';
+  };
   return tasks.filter((t) => !t.done && isManualAccept(t.accept)).map((t) => {
     const s = lookText(t);
     const at = s.lastIndexOf(' @ ');
-    return { id: t.id, feature: t.feature, file: t.file, line: t.line, what: at < 0 ? s : s.slice(0, at), where: at < 0 ? null : s.slice(at + 3).trim() };
+    return {
+      id: t.id, feature: t.feature, file: t.file, line: t.line, what: at < 0 ? s : s.slice(0, at), where: at < 0 ? null : s.slice(at + 3).trim(),
+      task: rawLine(t.file, t.line),
+    };
   });
 }
 
@@ -184,10 +194,10 @@ export function dashboardData(root: string, opts: { pending?: boolean } = {}): D
     signoff: part<Draft[]>('pending.signoff', [], () => signoffDrafts(r, stage, rows, issues)),
     assumed: part<Found[]>('pending.assumed', [], () => assumedLines(r, stage, rows)),
     leftForUser: part<Found[]>('pending.leftForUser', [], () => leftForUser(r, rows)),
-    manual: manualItems(tasks),
+    manual: manualItems(r, tasks),
   };
   const done = loadBrain(r).dashboard_done;
-  const head: Dashboard = { ...base, flow: true, root: r, branch: git.branch, stage, lang, pending, handled: Array.isArray(done) ? done : [] };
+  const head: Dashboard = { ...base, flow: true, root: r, branch: git.branch, stage, lang, pending, handled: Array.isArray(done) ? done.filter(isHandled) : [] };
   if (opts.pending) return head;
 
   const usage = part<ComponentUse[]>('components', [], () => componentUsage(r));
@@ -227,14 +237,16 @@ export function dashboardData(root: string, opts: { pending?: boolean } = {}): D
     });
   });
   const taskFeature = new Map(tasks.map((t) => [t.id, t.feature]));
+  const designPath = designDocPath(r);
+  const designLines = (designPath === undefined ? '' : readFile(r, designPath) ?? '').split(/\r?\n/);
   const components: Component[] = usage.map((c) => ({
-    name: c.name, path: c.path, story: c.story, line: c.line, usedBy: c.usedBy, plannedBy: c.plannedBy,
+    name: c.name, path: c.path, story: c.story, line: c.line, quote: designLines[c.line - 1] ?? null, usedBy: c.usedBy, plannedBy: c.plannedBy,
     shots: shots.filter((s) => {
       const f = taskFeature.get(s.task);
       return !!f && (c.usedBy.includes(f) || c.plannedBy.includes(f));
     }).map((s) => s.name),
   }));
-  const flowIss = part<string[]>('issues', [], () => flowIssues(r, lang));
+  const flowIss = part<string[]>('issues', [], () => flowIssues(r, lang, usage));
   return {
     ...head,
     docs, pages, components, features,
@@ -246,12 +258,15 @@ export function dashboardData(root: string, opts: { pending?: boolean } = {}): D
 
 export interface Result { code: 0 | 1 | 2 | 3 | 4; message: string }
 
-/** Env vars that mark a coding agent's shell (one per agent in src/agents.ts). Set in one, `dashboard sign` refuses. */
+/** Env vars that mark a coding agent's shell. Hand-kept: src/agents.ts names the agents but not their env vars. Set (even empty) in one, `dashboard sign` refuses. */
 export const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'GEMINI_CLI', 'CURSOR_AGENT'] as const;
 const HASH = /^[0-9a-f]{64}$/;
 const DONE_ID = /^c[0-9a-z]{8}$/;
 const DONE_WHERE = /^[^\s:]+\.md:\d+$/;
 const DONE_KEPT = 200;
+
+/** A `dashboard_done` entry as dashboardDone writes it: `{ id, where, at }`, all strings. Any other entry in the brain file is dropped. */
+const isHandled = (h: unknown): h is Handled => typeof h === 'object' && h !== null && ['id', 'where', 'at'].every((k) => typeof (h as Record<string, unknown>)[k] === 'string');
 
 /** undefined when the file is absent or is not a plain file. */
 const readFile = (root: string, rel: string) => { try { return readOpt(root, rel); } catch { return undefined; } };
@@ -265,9 +280,11 @@ const inRepo = (root: string, file: string) => {
  * one signed. The hash goes into every session's baseline before the doc flips, so the stop check keeps it; a failed
  * sign puts the baseline back.
  */
-export function dashboardSign(root: string, path: string, hash: string, env: NodeJS.ProcessEnv = process.env): Result {
-  if (AGENT_MARKERS.some((k) => env[k])) return { code: 4, message: `refused: this shell is an agent's (${AGENT_MARKERS.join(', ')}); only the user's Approve signs` };
+export function dashboardSign(cwd: string, path: string, hash: string, env: NodeJS.ProcessEnv = process.env, sign: (root: string, lang: Lang, files: string[]) => { signed: string[] } = signDocs): Result {
+  // A key that is set but empty (`CLAUDECODE= cto …`) still marks the shell: the check is on the key, not its value.
+  if (AGENT_MARKERS.some((k) => env[k] !== undefined)) return { code: 4, message: `refused: this shell is an agent's (${AGENT_MARKERS.join(', ')}); only the user's Approve signs` };
   if (!HASH.test(hash)) return { code: 3, message: 'hash must be 64 lowercase hex characters' };
+  const root = toplevelOf(cwd);
   const given = signoffDoc(root, root, path);
   // The real spelling: the stop check looks the baseline up by it, so a case-insensitive match must not key the baseline.
   const doc = given === undefined ? undefined : signoffDocPaths(root).find((p) => p.toLowerCase() === given.toLowerCase());
@@ -278,25 +295,32 @@ export function dashboardSign(root: string, path: string, hash: string, env: Nod
 
   // One lock for the whole sign: a turn's baseline (recordBaseline) cannot be taken between the write and the flip.
   return withBrainLock(root, () => {
+    // The lock can wait up to 2 s: an edit in that window must not be signed, so the hash is checked again before the baseline write.
+    if (docHash(root, doc) !== hash) return { code: 2, message: `${doc} changed since the hash was read; reread it` };
     const brain = loadBrain(root);
     const before = brain.signoff_baseline;
     const next = Object.fromEntries(Object.entries(before ?? {}).map(([sid, raw]) => [sid, { ...baselineMap(raw), [doc]: hash }]));
     saveBrain(root, { ...brain, signoff_baseline: next });
     const recorded = Object.values(loadBrain(root).signoff_baseline ?? {}).every((raw) => baselineMap(raw)[doc] === hash);
-    if (recorded && signDocs(root, detectLang(), [doc]).signed.length === 1) return { code: 0, message: `signed ${doc}` };
+    if (recorded && sign(root, detectLang(), [doc]).signed.length === 1) return { code: 0, message: `signed ${doc}` };
     saveBrain(root, { ...loadBrain(root), signoff_baseline: before });
     return { code: 1, message: `could not sign ${doc}; the baseline is back as it was` };
   });
 }
 
 /** Records that the agent wrote the answer for plugin item `id` at `where`. The doc is not read or changed beyond its existence. */
-export function dashboardDone(root: string, id: string, where: string): Result {
+export function dashboardDone(cwd: string, id: string, where: string): Result {
+  const root = toplevelOf(cwd);
   const file = DONE_WHERE.test(where) ? where.slice(0, where.lastIndexOf(':')) : '';
   if (!DONE_ID.test(id) || !file || !inRepo(root, file)) return { code: 1, message: `bad id or where: ${id} ${where}` };
-  withBrainLock(root, () => {
+  // saveBrain reports a failed write only on stderr, so the entry is looked for on disk before answering ok.
+  const recorded = withBrainLock(root, () => {
     const brain = loadBrain(root);
     const list = Array.isArray(brain.dashboard_done) ? brain.dashboard_done : [];
-    saveBrain(root, { ...brain, dashboard_done: [...list, { id, where, at: new Date().toISOString() }].slice(-DONE_KEPT) });
+    const at = new Date().toISOString();
+    saveBrain(root, { ...brain, dashboard_done: [...list, { id, where, at }].slice(-DONE_KEPT) });
+    const kept = loadBrain(root).dashboard_done;
+    return Array.isArray(kept) && kept.some((h) => h?.id === id && h?.at === at);
   });
-  return { code: 0, message: 'ok' };
+  return recorded ? { code: 0, message: 'ok' } : { code: 1, message: `could not record ${id} ${where}; see the stderr line above` };
 }

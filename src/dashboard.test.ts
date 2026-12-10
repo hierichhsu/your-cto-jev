@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, execSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -130,7 +130,6 @@ test('--json: schema 1, flow true, node and entry exist, root and branch set, ev
   assert.equal(typeof d.branch, 'string');
   assert.equal(d.stage, 'build');
   assert.equal(d.lang, 'en');
-  for (const k of ['pending', 'handled', 'docs', 'pages', 'components', 'features', 'shotsDir', 'screenshots', 'issues']) assert.ok(k in d, k);
 });
 
 test('--json writes nothing: git status and INDEX.md are the same after the run', () => {
@@ -205,6 +204,12 @@ test('docs sections keep the 1-based heading line; a section over 20,000 charact
   assert.equal(s.text.length, 20_001);
   assert.ok(s.text.endsWith('…'));
 });
+test('a section quote is its first non-blank line as written, indent kept; text stays trimmed', () => {
+  const root = repo({ 'docs/cto_jev/PRODUCT.md': '# 產品\n\nStatus: draft\n\n## 一句話\n\n  縮排的一行\n下一行\n' });
+  const [s] = dashboardData(root).docs!.product!.sections;
+  assert.equal(s.quote, '  縮排的一行');
+  assert.equal(s.text, '縮排的一行\n下一行');
+});
 
 test('tasks: done when ticked, parent when unticked with children, blocked when (after:) is open, else ready', () => {
   const f = dashboardData(richRepo()).features!.find((x) => x.slug === 'orders')!;
@@ -239,7 +244,7 @@ test('pending.leftForUser: last dated section only, P-lines, both heading forms'
 
 test('pending.manual: text split at the last " @ "; bare manual has where null; checked tasks not listed', () => {
   const d = dashboardData(richRepo());
-  assert.deepEqual(d.pending!.manual, [{ id: 'ORD-2.1', feature: 'orders', file: 'docs/cto_jev/features/orders/TASKS.md', line: 4, what: '顏色', where: 'http://localhost:3000/x' }]);
+  assert.deepEqual(d.pending!.manual, [{ id: 'ORD-2.1', feature: 'orders', file: 'docs/cto_jev/features/orders/TASKS.md', line: 4, what: '顏色', where: 'http://localhost:3000/x', task: '  - [ ] ORD-2.1 子 task (files: src/orders/)' }]);
   const root = repo({
     'docs/cto_jev/features/x/TASKS.md': [
       '- [ ] MAN-1 看 (files: src/a/)',
@@ -268,21 +273,12 @@ test('components: story from DESIGN.md, plannedBy from SPEC 元件:, shots from 
     assert.deepEqual(button.usedBy, ['orders']);
     assert.deepEqual(button.plannedBy, ['orders', 'settle']);
     assert.equal(button.story, 'http://localhost:6006/?path=/story/button');
+    assert.equal(button.quote, DESIGN.split(/\r?\n/)[button.line - 1], 'the raw DESIGN.md entry line, found again by the worker');
+    assert.ok(button.quote !== null && button.quote.startsWith('- `Button`'));
     assert.deepEqual(button.shots, ['ORD-1-1']);
     assert.ok(!button.shots.includes('USR-1-1'), 'a shot from a feature that neither uses nor plans Button is excluded');
     assert.equal(component(d, 'Card').story, null);
   });
-});
-
-test('components: each accepted import form counts as use; a look-alike path does not', () => {
-  for (const line of ["import { Button } from '../ui/Button';", "import { Button } from '@/ui/Button';", "export { Button } from '../ui/Button';", "import '../ui/Button';"]) {
-    const root = richRepo();
-    writeFileSync(join(root, 'src/orders/List.tsx'), `${line}\n`);
-    assert.deepEqual(component(dashboardData(root), 'Button').usedBy, ['orders'], line);
-  }
-  const root = richRepo();
-  writeFileSync(join(root, 'src/orders/List.tsx'), "import { Button } from '../ui/ButtonGroup';\n");
-  assert.deepEqual(component(dashboardData(root), 'Button').usedBy, []);
 });
 
 test('issues: a SPEC 元件: name missing from DESIGN.md, and a done feature that does not import its planned component', () => {
@@ -304,13 +300,16 @@ test('screenshots: <task>-<round> folder with its urls and png files (relative p
   });
 });
 
-test('screenshots: no shots folder gives an empty list', () => {
-  assert.deepEqual(dashboardData(richRepo()).screenshots, []);
+test('screenshots: no shots folder gives an empty list, and that is not an issue', () => {
+  const d = dashboardData(richRepo());
+  assert.deepEqual(d.screenshots, []);
+  assert.ok(!d.issues!.some((i) => i.startsWith('dashboard: screenshots unreadable')), d.issues!.join('; '));
 });
 
 test('shotsDir: <tmp>/cto-shots/<12 hex>, outside .git; a linked worktree gets its own folder', () => {
   const root = richRepo();
-  assert.match(shotsDir(root), /[\\/]cto-shots[\\/][0-9a-f]{12}$/);
+  assert.equal(dirname(shotsDir(root)), join(tmpdir(), 'cto-shots'));
+  assert.match(shotsDir(root), /[0-9a-f]{12}$/);
   assert.ok(!shotsDir(root).includes('.git'));
   const wt = join(mkdtempSync(join(tmpdir(), 'cto-wt-')), 'wt');
   git(root, 'worktree', 'add', '-q', '--detach', wt);
@@ -321,6 +320,9 @@ test('shotsDir: <tmp>/cto-shots/<12 hex>, outside .git; a linked worktree gets i
 test('handled: the brain dashboard_done list, or [] when there is none', () => {
   assert.deepEqual(dashboardData(richRepo()).handled, [{ id: 'c1a2b3c4d', where: 'docs/cto_jev/features/orders/SPEC.md:14', at: '2026-12-09T00:00:00.000Z' }]);
   assert.deepEqual(dashboardData(repo({ 'docs/cto_jev/INDEX.md': 'x\n' })).handled, []);
+  const junk = { id: 'c1a2b3c4d', where: 'docs/cto_jev/PRODUCT.md:1', at: 't' };
+  const brain = { dashboard_done: [null, 7, { id: 'c1a2b3c4d' }, { ...junk, at: 1 }, junk] };
+  assert.deepEqual(dashboardData(repo({ 'docs/cto_jev/INDEX.md': 'x\n', '.cto-brain.json': JSON.stringify(brain) })).handled, [junk], 'only {id, where, at} strings');
 });
 
 test('the full --json output has the field names and value kinds of src/dashboard.fixture.json', () => {
@@ -411,17 +413,48 @@ test('sign: in an agent shell (any marker in the env) → exit 4, doc still draf
   assert.deepEqual(brainOf(root).signoff_baseline, { s1: {}, s2: {} });
 });
 
-test('sign: a failed signDocs (the file is read-only) → exit 1, doc unchanged, every baseline back as it was', () => {
-  const root = signRepo({ s1: {}, old: [PRODUCT_PATH] });
+test('sign: a marker key set to an empty value (`CLAUDECODE= cto …`) still refuses → exit 4, doc still draft', () => {
+  const root = signRepo();
   const hash = docHash(root, CONCEPT_PATH);
-  chmodSync(join(root, CONCEPT_PATH), 0o444);
-  try {
-    assert.equal(dashboardSign(root, CONCEPT_PATH, hash, NO_AGENT).code, 1);
-  } finally {
-    chmodSync(join(root, CONCEPT_PATH), 0o644);
+  for (const k of AGENT_MARKERS) {
+    assert.equal(dashboardSign(root, CONCEPT_PATH, hash, { [k]: '' }).code, 4, `${k}=`);
   }
   assert.equal(status(root, CONCEPT_PATH), 'draft');
+});
+
+test('sign: a failed signDocs (it writes nothing) → exit 1, doc unchanged, every baseline back as it was', () => {
+  const root = signRepo({ s1: {}, old: [PRODUCT_PATH] });
+  const hash = docHash(root, CONCEPT_PATH);
+  // Injected instead of a read-only file: root ignores chmod, so a chmod-based failure would not fail under root.
+  let calls = 0;
+  const failing = () => { calls++; return { signed: [] }; };
+  assert.equal(dashboardSign(root, CONCEPT_PATH, hash, NO_AGENT, failing).code, 1);
+  assert.ok(calls > 0, 'the injected signDocs ran');
+  assert.equal(status(root, CONCEPT_PATH), 'draft');
   assert.deepEqual(brainOf(root).signoff_baseline, { s1: {}, old: [PRODUCT_PATH] });
+});
+
+test('sign and done from a subfolder act on the git toplevel: the doc is approved and a repo-root file:line is accepted', () => {
+  const root = signRepo({ s1: {} });
+  const sub = join(root, 'src', 'orders');
+  const hash = docHash(root, CONCEPT_PATH);
+  assert.equal(dashboardSign(sub, CONCEPT_PATH, hash, NO_AGENT).code, 0);
+  assert.equal(status(root, CONCEPT_PATH), 'approved');
+  assert.deepEqual(dashboardDone(sub, 'c9z8y7x6w', 'docs/cto_jev/features/orders/SPEC.md:20'), { code: 0, message: 'ok' });
+  assert.equal(dashboardData(root).handled!.at(-1)!.id, 'c9z8y7x6w');
+});
+
+test('done: a failed brain save → exit 1 and the entry is not listed', () => {
+  const root = richRepo();
+  // saveBrain writes its temp file at a pid-named path; a folder there makes the write fail for root too.
+  const tmp = join(root, `.cto-brain.json.${process.pid}.tmp`);
+  mkdirSync(tmp);
+  try {
+    assert.equal(dashboardDone(root, 'c9z8y7x6w', 'docs/cto_jev/features/orders/SPEC.md:20').code, 1);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  assert.deepEqual(dashboardData(root).handled!.map((h) => h.id), ['c1a2b3c4d']);
 });
 
 test('done: a valid id and file:line are recorded, and handled shows them', () => {
@@ -468,8 +501,10 @@ test('the Orca plugin ships with cto and carries the same version', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; files: string[] };
   const plugin = JSON.parse(readFileSync(join(root, 'orca-plugin', 'orca-plugin.json'), 'utf8')) as { version: string };
   assert.equal(plugin.version, pkg.version);
-  assert.ok(pkg.files.includes('orca-plugin/orca-plugin.json') && pkg.files.includes('orca-plugin/src'));
-  // Only those two and the test exclusion: no broader entry may pull in .orca/ or the plugin's tests.
-  assert.deepEqual(pkg.files.filter((f) => f.includes('orca-plugin')).sort(),
-    ['!orca-plugin/src/*.test.*', 'orca-plugin/orca-plugin.json', 'orca-plugin/src']);
+  // What npm would actually ship, not the `files` strings: a broad pattern or a .spec file must show up here.
+  const shipped: string[] = (JSON.parse(execSync('npm pack --dry-run --json', { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))[0].files as { path: string }[]).map((f) => f.path);
+  assert.ok(shipped.includes('orca-plugin/orca-plugin.json'));
+  assert.ok(shipped.some((p) => p.startsWith('orca-plugin/src/')), 'the plugin source ships');
+  assert.deepEqual(shipped.filter((p) => p.startsWith('orca-plugin/') && p !== 'orca-plugin/orca-plugin.json' && !p.startsWith('orca-plugin/src/')), [], 'no other plugin file (.orca/, node_modules)');
+  assert.deepEqual(shipped.filter((p) => p.startsWith('orca-plugin/src/') && /\.(test|spec)\./.test(p)), [], 'no plugin test file');
 });

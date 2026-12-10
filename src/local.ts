@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import { splitFiles } from './diff.js';
 import { DESIGN_DOCS } from './components.js';
 import { danglingAfter, docStatus, duplicateIds, featureIndex, FLOW_DIR, indexStale, loadTasks } from './flow.js';
-import { gitPath } from './brain.js';
-import type { CtoConfig } from './brain.js';
+import { gitPath, type CtoConfig } from './brain.js';
 import { isPlanned, isTestFile, readPlans } from './tests.js';
 
 // Checks that need no model: they run first, work without any API key, and cost nothing.

@@ -3,9 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentNames, agents, type AgentName } from './agents.js';
-import { applyCredentials, credentialsPath, findRoot, loadConfig, loadCredentials, loadPrefs, modelsPrefs, saveCredentials, savePrefs } from './brain.js';
+import { applyCredentials, credentialsPath, findRoot, gitPath, loadConfig, loadCredentials, loadPrefs, modelsPrefs, saveCredentials, savePrefs } from './brain.js';
 import { DEFAULT_ORDER, providerOrder, providers } from './api.js';
-import { gitPath } from './brain.js';
 import { agentEdit, agentGuard, agentMenu, agentPost, agentPre, agentPrompt, agentReply, agentStop, gitCommit, gitPush, recordReview, stagedDiff } from './hooks.js';
 import { checkUpdate, currentVersion, runUpdate } from './update.js';
 import { doctor } from './doctor.js';
@@ -312,7 +311,9 @@ if (args[0] === '--hook' && args[1]) {
   const sub = args[1];
   // Outside a repo the cwd stands in as root: sign checks the agent shell first, and both refuse what is not in the repo.
   const root = gitRoot(process.cwd()) ?? process.cwd();
-  if (sub === '--json') {
+  // `--json` and `--pending` take either order, and nothing else sits in those two slots.
+  const json = args.includes('--json') && args.slice(1, 3).every((a) => a === '--json' || a === '--pending');
+  if (json) {
     console.log(JSON.stringify(dashboardData(process.cwd(), { pending: args.includes('--pending') })));
   } else if ((sub === 'sign' || sub === 'done') && args.length === 4) {
     const r = sub === 'sign' ? dashboardSign(root, args[2], args[3]) : dashboardDone(root, args[2], args[3]);

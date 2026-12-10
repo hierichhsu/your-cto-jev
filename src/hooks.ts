@@ -4,7 +4,6 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileS
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { hooksDir, wiredAgents } from './setup.js';
-import { gitPath } from './brain.js';
 import { FLOW_DIR, docStatus, featureIndex, listFeatures, parseTasks, setStatus } from './flow.js';
 import { styleText } from 'node:util';
 import { checkUpdate, currentVersion } from './update.js';
@@ -14,7 +13,7 @@ import { shellRemoves, shellWrites } from './shellwrites.js';
 import { isCodeFile as isCountedCode } from './tests.js';
 import { afterEdit, docHash, docName, guardVerdict, powershellHitsSignoffDoc, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffDocPaths, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
-import { DECISIONS_KEPT, DECISION_STATE_CHARS, baselineMap, claimTurnWarning, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, updateBaseline, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
+import { DECISIONS_KEPT, DECISION_STATE_CHARS, baselineMap, claimTurnWarning, freshErrors, gitPath, loadBrain, loadConfig, saveBrain, saveKeeping, updateBaseline, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
 import { chunkDiff, filterDiff, pool, splitFiles } from './diff.js';
 import { personaDict, t, type Lang } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
@@ -885,18 +884,30 @@ async function sessionNotice(brain: Brain, sessionId: string | undefined, lang: 
 // agent and models too: a forged SubagentStop payload would record a review nobody ran.
 const FORGED_HOOK = /--hook\s+["']?(?:claude|cursor|gemini|codex)-(?:menu|prompt|agent|models)\b/;
 // noMessages blanks what follows any -m flag, so `bash -cm "…"` would hide its command: the sh -c text is checked as well.
-// `cto dashboard sign` is the plugin's Approve button; the same call from the shell is a self-approval. Program names,
-// node + index.js (quoted paths may hold spaces), and any quoting or spacing of the words. A quoted program must close right
-// after its name, so `grep "cto.cmd dashboard sign"` does not match.
+// `cto dashboard sign` is the plugin's Approve button; the same call from the shell is a self-approval. This guard catches
+// the common shortcuts and is not a security boundary: the env check in dashboardSign (agent markers) is the second line.
+// Caught: the program by name, with a path (quoted paths may hold spaces), .cmd/.ps1, @version (`npx your-cto-jev@latest`);
+// node or node.exe, with flags, a path, or a dist folder; any quoting or spacing of the words; a backslash-newline continuation.
+// Not caught (SPEC limits): quotes inside a word, variables, xargs, `npx tsx src/index.ts`, PowerShell Start-Process, and a
+// program name built by a substitution. A quoted program must close right after its name, so `grep "cto.cmd dashboard sign"` does not match.
 // shortcut: a quoted string with a space before `cto` (`echo "x cto dashboard sign"`) is still blocked; reword it.
-const CTO_NAME = String.raw`(?:cto(?:\.cmd|\.ps1)?|your-cto-jev)`;
-const DASHBOARD_SIGN = new RegExp(String.raw`(?:^|[\s;&|(])(?:"(?:[^"\n]*[\\/])?${CTO_NAME}"|'(?:[^'\n]*[\\/])?${CTO_NAME}'|(?:[^\s;&|"']*[\\/])?${CTO_NAME}`
-  + String.raw`|node\s+(?:"[^"\n]*index\.js"|'[^'\n]*index\.js'|[^\s"';&|]*index\.js))\s+["']?dashboard["']?\s+["']?sign\b`, 'i');
+const CTO_NAME = String.raw`(?:cto(?:\.cmd|\.ps1)?|your-cto-jev)(?:@[^\s"';&|]*)?`;
+const NODE = String.raw`(?:"(?:[^"\n]*[\\/])?node(?:\.exe)?"|'(?:[^'\n]*[\\/])?node(?:\.exe)?'|(?:[^\s;&|"']*[\\/])?node(?:\.exe)?)`;
+// The script: an index.js, or the dist folder that node runs as its index.js.
+const NODE_ENTRY = String.raw`(?:"[^"\n]*(?:index\.js|dist)"|'[^'\n]*(?:index\.js|dist)'|[^\s;&|"']*(?:index\.js|dist))`;
+const DASHBOARD_SIGN = new RegExp(String.raw`(?:^|[\s;&|(\`])(?:"(?:[^"\n]*[\\/])?${CTO_NAME}"|'(?:[^'\n]*[\\/])?${CTO_NAME}'|(?:[^\s;&|"']*[\\/])?${CTO_NAME}`
+  + String.raw`|${NODE}(?:\s+-\S+)*\s+${NODE_ENTRY})\s+["']?dashboard["']?\s+["']?sign\b`, 'i');
 // The plugin's own sign handler, called directly through `orca plugin dev request`.
 const PLUGIN_SIGN = /\bdev\s+request\s+\S+\s+["']?sign["']?(?:\s|$)/;
 const selfSign = (s: string) => DASHBOARD_SIGN.test(s) || PLUGIN_SIGN.test(s);
-const forgedHook = (text: string) => FORGED_HOOK.test(noMessages(text)) || innerCommands(text).some((c) => FORGED_HOOK.test(c))
-  || selfSign(noMessages(text)) || innerCommands(text).some((c) => selfSign(c));
+// Both the raw text and the text with backslash-newlines joined: a continuation joins lines, but a backslash at the end of
+// a comment (or in PowerShell) does not, so the next line runs on its own.
+// PR and issue text is not blanked: no pattern tells prose from a command (an alias or function can turn gh into a shell),
+// so a body that names the sign command is blocked; write it with --body-file, which the guard never reads.
+const forgedHook = (raw: string) => [raw, raw.replace(/\\\r?\n/g, '')].some((text) => {
+  const outer = noMessages(text);
+  return FORGED_HOOK.test(outer) || selfSign(outer) || innerCommands(text).some((c) => FORGED_HOOK.test(c) || selfSign(c));
+});
 // cto's own state: the brain holds the review records, .cto.json the review_gate switch. Obvious paths only.
 // shortcut: `git checkout`/`git restore` of .cto.json pass (shellWrites names no target, PowerShell exempts git); the user sees it in git.
 const BRAIN_FILE = /(^|[\\/])\.cto-brain\.json$/i;
@@ -1376,7 +1387,7 @@ const approvedDocs = (root: string) => signoffDocPaths(root).filter((f) => docSt
 function revertSelfSigned(root: string, sessionId: string | undefined): string[] {
   const raw = sessionId ? loadBrain(root).signoff_baseline?.[sessionId] : undefined;
   if (!raw) return [];
-  const baseline: Record<string, string> = Array.isArray(raw) ? Object.fromEntries(raw.map((f) => [f, ''])) : raw;
+  const baseline = baselineMap(raw);
   const changed = (f: string) => !(f in baseline) || (baseline[f] !== '' && baseline[f] !== docHash(root, f));
   const reverted: string[] = [];
   for (const f of approvedDocs(root).filter(changed)) {

@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, posix, resolve, sep } from 'node:path';
 import { FLOW_DIR, featureIndex, loadTasks } from './flow.js';
 
 // DESIGN.md's `## 元件`, the SPEC `元件:` line, and which features import which component. The brief's flow issues,
@@ -49,20 +49,43 @@ const CODE = /\.(ts|tsx|js|jsx|mjs|vue|svelte)$/;
 const IMPORT = /\b(?:from|import|require)\b\s*\(?\s*['"]([^'"\r\n]+)['"]/g;
 const stripExt = (p: string) => p.replace(/\.(tsx?|jsx?|mjs|vue|svelte)$/, '');
 
-/** Code files under one `(files:)` entry: the file itself, or every code file below the directory. */
-function scopeFiles(root: string, scope: string): string[] {
-  const rel = scope.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
+// shortcut: a bigger file is not read for imports (a generated bundle or data dump); upgrade when a component is imported only from one.
+const MAX_IMPORT_FILE = 1_000_000;
+
+/** Code files under one `(files:)` entry: the file itself, or every code file below the directory. `walked` caches each folder across features. */
+function scopeFiles(root: string, scope: string, walked: Map<string, string[]>): string[] {
+  // `.` or `./` is the whole repo: its files are listed without a prefix.
+  const top = /^\.[\\/]?$/.test(scope.trim());
+  const rel = top ? '.' : scope.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
   if (!rel) return [];
+  const hit = walked.get(rel);
+  if (hit) return hit;
+  let out: string[];
+  const abs = resolve(root, rel);
   try {
-    if (statSync(join(root, rel)).isFile()) return CODE.test(rel) ? [rel] : [];
-    // Dot folders and node_modules are skipped: a scope never reads installed packages.
-    return readdirSync(join(root, rel), { withFileTypes: true }).flatMap((d) =>
-      d.name.startsWith('.') || d.name === 'node_modules' ? [] : scopeFiles(root, `${rel}/${d.name}`));
-  } catch { return []; }
+    // A scope outside the repo (`..`, an absolute path) is not read, and a symlink is not followed: a link to a sibling repo or a loop stays out.
+    if (!top && (!abs.startsWith(resolve(root) + sep) || lstatSync(abs).isSymbolicLink())) out = [];
+    else if (statSync(abs).isFile()) out = CODE.test(rel) ? [rel] : [];
+    else {
+      // Dot folders and node_modules are skipped: a scope never reads installed packages.
+      out = readdirSync(join(root, rel), { withFileTypes: true }).flatMap((d) =>
+        d.name.startsWith('.') || d.name === 'node_modules' ? [] : scopeFiles(root, top ? d.name : `${rel}/${d.name}`, walked));
+    }
+  } catch { out = []; }
+  walked.set(rel, out);
+  return out;
 }
 
-const specsIn = (root: string, file: string): string[] => {
-  try { return [...readFileSync(join(root, file), 'utf8').matchAll(IMPORT)].map((m) => m[1]); } catch { return []; }
+/** The import specifiers of one file. `specs` caches them so a file in several features' scopes is read once. */
+const specsIn = (root: string, file: string, specs: Map<string, string[]>): string[] => {
+  const hit = specs.get(file);
+  if (hit) return hit;
+  let out: string[];
+  try {
+    out = statSync(join(root, file)).size > MAX_IMPORT_FILE ? [] : [...readFileSync(join(root, file), 'utf8').matchAll(IMPORT)].map((m) => m[1]);
+  } catch { out = []; }
+  specs.set(file, out);
+  return out;
 };
 
 /** Whether an import specifier in `file` reaches the component at `comp` (its repo path). Relative paths resolve from the file; `@/`/`~/` strip to a suffix match. */
@@ -77,15 +100,20 @@ function importsComponent(file: string, spec: string, comp: string): boolean {
   return base === x || base.endsWith(`/${x}`);
 }
 
-/** Each DESIGN.md component with the features whose (files:) code imports it (`usedBy`) and whose SPEC 元件: line names it (`plannedBy`). */
-export function componentUsage(root: string): ComponentUse[] {
+/**
+ * Each DESIGN.md component with the features whose (files:) code imports it (`usedBy`) and whose SPEC 元件: line names it
+ * (`plannedBy`). `scan` limits the features whose (files:) are read for `usedBy`; a feature outside it gets none. Default: all.
+ */
+export function componentUsage(root: string, scan?: string[]): ComponentUse[] {
   const comps = componentsOf(root) ?? [];
   if (!comps.length) return [];
   const features = featureIndex(root);
   const tasks = loadTasks(root);
-  const imports = new Map(features.map((f) => {
-    const files = [...new Set(tasks.filter((t) => t.feature === f.slug).flatMap((t) => t.files).flatMap((s) => scopeFiles(root, s)))];
-    return [f.slug, files.flatMap((file) => specsIn(root, file).map((spec) => ({ file, spec })))] as const;
+  const walked = new Map<string, string[]>();
+  const specs = new Map<string, string[]>();
+  const imports = new Map(features.filter((f) => !scan || scan.includes(f.slug)).map((f) => {
+    const files = [...new Set(tasks.filter((t) => t.feature === f.slug).flatMap((t) => t.files).flatMap((s) => scopeFiles(root, s, walked)))];
+    return [f.slug, files.flatMap((file) => specsIn(root, file, specs).map((spec) => ({ file, spec })))] as const;
   }));
   const planned = new Map(features.map((f) => {
     let spec = '';

@@ -1742,6 +1742,8 @@ test('cto dashboard --json: a repo without docs/cto_jev prints schema 1; outside
   const outside = cliJson(cliRun(tmp(), ['dashboard', '--json']));
   assert.equal(outside.root, null);
   assert.equal(outside.flow, false);
+  assert.ok(existsSync(outside.node), 'node is the running binary');
+  assert.ok(existsSync(outside.entry), 'entry is the cto script');
 });
 
 test('cto dashboard --json --pending adds pending and skips the full read; the full output has components', () => {
@@ -1750,6 +1752,12 @@ test('cto dashboard --json --pending adds pending and skips the full read; the f
   assert.ok('pending' in pending && !('components' in pending), 'pending mode scans no imports and no screenshots');
   const full = cliJson(cliRun(repo, ['dashboard', '--json']));
   assert.ok('pending' in full && 'components' in full);
+});
+
+test('cto dashboard --pending --json: the flags take either order, same as --json --pending', () => {
+  const repo = flowOnly();
+  const j = cliJson(cliRun(repo, ['dashboard', '--pending', '--json']));
+  assert.ok('pending' in j && !('components' in j), 'pending mode, not the full read');
 });
 
 test('cto dashboard sign: a bad hash exits 3, and CLAUDECODE=1 in the env exits 4', () => {
@@ -1763,4 +1771,14 @@ test('cto dashboard sign: a bad hash exits 3, and CLAUDECODE=1 in the env exits 
 test('cto dashboard done with a bad id exits 1', () => {
   const r = cliRun(flowOnly(), ['dashboard', 'done', 'bad', `${FLOW_DIR}/PRODUCT.md:1`]);
   assert.equal(r.status, 1, r.stderr);
+});
+
+test('cto dashboard done with a good id and file:line exits 0, and a later --json lists it in handled', () => {
+  const repo = flowOnly();
+  writeFileSync(join(repo, FLOW_DIR, 'PRODUCT.md'), '# 產品\n');
+  const r = cliRun(repo, ['dashboard', 'done', 'c1a2b3c4d', `${FLOW_DIR}/PRODUCT.md:1`]);
+  assert.equal(r.status, 0, r.stderr);
+  const handled = cliJson(cliRun(repo, ['dashboard', '--json'])).handled;
+  assert.deepEqual(handled.map((h: { id: string }) => h.id), ['c1a2b3c4d']);
+  assert.equal(handled[0].where, `${FLOW_DIR}/PRODUCT.md:1`);
 });

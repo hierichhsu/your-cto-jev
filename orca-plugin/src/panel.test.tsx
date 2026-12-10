@@ -32,6 +32,8 @@ type Opts = {
   // so the panel only sees it when it reads the inbox itself.
   landOnSend?: InboxItem;
   manualAnswer?: { ok: true; sent: boolean };
+  // Set to true mid-test to make the worktrees request fail from then on.
+  listFails?: { now: boolean };
 };
 // Each test mounts the panel against a mock host whose worker answers are recorded in `calls`.
 function harness(o: Opts = {}) {
@@ -47,7 +49,10 @@ function harness(o: Opts = {}) {
     storage: store as Record<string, JsonValue>,
     results: { 'storage.get': (p: { key: string }) => ({ value: store[p.key] ?? null }) },
     requests: {
-      worktrees: rec('worktrees', () => ({ worktrees: list })),
+      worktrees: rec('worktrees', () => {
+        if (o.listFails?.now) throw new Error('host call failed');
+        return { worktrees: list };
+      }),
       'data.get': rec('data.get', (i: { id: string }) => o.dashes?.[i.id] ?? dash()),
       'item.send': rec('item.send', () => {
         if (o.landOnSend) store.inbox = [o.landOnSend];
@@ -130,7 +135,7 @@ test('after sent false the replies say the comment waits for the agent to finish
 });
 
 test('manual confirm sends the task id with ok true', async () => {
-  const manual = { id: 'ORD-3', feature: 'orders', file: 'docs/cto_jev/features/orders/SPEC.md', line: 9, what: 'Check the page', where: null };
+  const manual = MANUAL;
   const h = harness({ dashes: { A: withPending({ manual: [manual] }) }, worktrees: [wt('A')] });
   const p = await h.mounted();
   await p.settled();
@@ -197,6 +202,20 @@ test('events for one worktree within 1 s read it once, 2 s after the last event'
   assert.equal(h.count('data.get', 'A'), before + 1);
 });
 
+test('an event still reads its worktree when the worktree list read fails', async () => {
+  const listFails = { now: false };
+  const h = harness({ worktrees: [wt('A')], listFails });
+  const p = await h.mounted();
+  await p.settled();
+  const before = h.count('data.get', 'A');
+  assert.ok(before > 0);
+  listFails.now = true;
+  p.emit('agent.status.changed', { workspaceId: null, workspaceListId: 'A', paneKey: 'pane-1', state: 'done', receivedAt: 1 });
+  await sleep(2400);
+  assert.ok(h.count('worktrees') > 1, 'the list read was tried and failed');
+  assert.equal(h.count('data.get', 'A'), before + 1);
+});
+
 test('the title follows the worktree language: English and zh-TW', async () => {
   const en = await harness({ locale: 'en' }).mounted();
   await en.settled();
@@ -231,7 +250,7 @@ test('a worktree without docs/cto_jev/ says so when selected', async () => {
   assert.ok(p.find({ text: 'This worktree has no docs/cto_jev/' }));
 });
 
-const MANUAL = { id: 'ORD-3', feature: 'orders', file: 'docs/cto_jev/features/orders/SPEC.md', line: 9, what: 'Check the page', where: null };
+const MANUAL = { id: 'ORD-3', feature: 'orders', file: 'docs/cto_jev/features/orders/SPEC.md', line: 9, what: 'Check the page', where: null, task: '  - [ ] ORD-3 Check the page (files: src/orders/)' };
 const manualInbox = (text: string, handled: InboxItem['handled'] = null) =>
   inboxItem({ kind: 'manual', file: null, line: null, quote: null, text, handled });
 
@@ -346,7 +365,7 @@ test('a comment on a manual row sends the task line text as its quote', async ()
   const sends = h.calls.filter((c) => c.name === 'item.send');
   assert.equal(sends.length, 1);
   assert.deepEqual(sends[0].input, {
-    id: 'A', item: { kind: 'manual', file: MANUAL.file, line: MANUAL.line, quote: MANUAL.what, text: 'check the copy' },
+    id: 'A', item: { kind: 'manual', file: MANUAL.file, line: MANUAL.line, quote: MANUAL.task, text: 'check the copy' },
   });
 });
 
@@ -443,7 +462,7 @@ test('the worktrees without cto sit in one Collapsible that starts closed and li
   const p = await h.mounted();
   await p.settled();
   assert.ok(h.count('data.get', 'B') > 0);
-  // The mock draws a closed Collapsible's children too, so the starting state is checked on the prop.
+  // The mock draws a closed Collapsible's children too (a finder sees feat-b before the toggle), so the starting state is checked on the prop.
   assert.deepEqual(collapsibles(p).find((c) => c.title === '2 other worktrees without cto')?.defaultOpen, false);
   await p.toggle({ text: /other worktrees without cto/ });
   assert.ok(p.find({ text: /feat-b/ }));
@@ -472,4 +491,57 @@ test('each row shows its file and line with docs/cto_jev/ and features/ removed'
   assert.ok(h.count('data.get', 'A') > 0);
   assert.ok(p.find({ text: 'a/SPEC.md:12' }));
   assert.equal(p.find({ text: 'docs/cto_jev/features/a/SPEC.md:12' }), null);
+});
+
+test('indented Assumed and a bare Assumed line lose the prefix too, as the dash line does', async () => {
+  const h = harness({
+    worktrees: [wt('A')],
+    dashes: { A: withPending({ assumed: [
+      { file: SPEC, line: 12, text: '  - Assumed: X' },
+      { file: SPEC, line: 13, text: 'Assumed: Y' },
+      { file: SPEC, line: 14, text: '- Assumed: Z' },
+    ] }) },
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  assert.ok(p.find({ text: 'X' }));
+  assert.ok(p.find({ text: 'Y' }));
+  assert.ok(p.find({ text: 'Z' }));
+  assert.equal(p.findAll({ text: /Assumed:/ }).length, 0);
+});
+
+test('a worktree whose data is not loaded or failed keeps its name, branch and agent state', async () => {
+  const h = harness({
+    worktrees: [wt('A', { branch: 'feat-a', state: 'permission' }), wt('B', { branch: 'feat-b', state: 'working' })],
+    dashes: { A: { error: 'too_large', detail: 'big' }, B: { error: 'failed', detail: 'boom' } },
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'B') > 0);
+  assert.ok(p.find({ text: /name-A · feat-a · Needs your reply/ }));
+  assert.ok(p.find({ text: /name-B · feat-b · Working/ }));
+});
+
+test('a signed notice from the worker drops that doc at once, without an event or Refresh', async () => {
+  const h = harness({ worktrees: [wt('A')], dashes: { A: withPending({ assumed: [assumed] }) } });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  const before = h.count('data.get', 'A');
+  await p.post('signed', { id: 'A' });
+  await p.settled();
+  assert.equal(h.count('data.get', 'A'), before + 1);
+});
+
+test('a worktree created after the panel opened is read after its first event', async () => {
+  const list = [wt('A')];
+  const h = harness({ worktrees: list });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  list.push(wt('C'));
+  await p.emit('workspace.created', { workspaceListId: 'C', workspaceId: null, paneKey: null } as never);
+  await sleep(2300);
+  assert.ok(h.count('data.get', 'C') > 0, 'the worktree list is read first, so the new id is known when the read runs');
 });

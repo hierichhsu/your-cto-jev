@@ -10,6 +10,7 @@ class FakeEl {
   attrs = new Map<string, string>();
   listeners = new Map<string, ((ev: unknown) => unknown)[]>();
   value = '';
+  focused = false;
   src = '';
   alt = '';
   disabled = false;
@@ -27,6 +28,8 @@ class FakeEl {
     return Promise.all((this.listeners.get(type) ?? []).map((fn) => fn({})));
   }
   press() { return this.dispatch('click'); }
+  // As a browser does: the element takes focus and its focus listeners run.
+  focus() { this.focused = true; void this.dispatch('focus'); }
   tags(tag: string): FakeEl[] {
     return [...(this.tag === tag ? [this] : []), ...this.children.flatMap((c) => c.tags(tag))];
   }
@@ -86,7 +89,7 @@ afterEach(() => {
 
 // Mounts the editor on a fake page. `reply` answers each worker request; `opened` records openExternal;
 // `emit` delivers a frame event to the handlers the editor registered.
-async function open(opts: { text?: string; reply?: Reply } = {}) {
+async function open(opts: { text?: string; reply?: Reply; noShell?: boolean } = {}) {
   const host = mockEditorHost({ text: opts.text ?? INDEX });
   closers.push(() => host.dispose());
   const calls: Call[] = [];
@@ -101,7 +104,7 @@ async function open(opts: { text?: string; reply?: Reply } = {}) {
       request: async (name: string, input: unknown) => { calls.push({ name, input }); return reply(name, input); },
     },
     host: { call: async (method: string) => (method === 'workspace.readContext' ? { workspaceId: 'A', branch: 'main', displayName: 'alpha', terminals: [] } : null) },
-    shell: { openExternal: (url: string) => { opened.push(url); } },
+    shell: opts.noShell === true ? undefined : { openExternal: (url: string) => { opened.push(url); } },
     on: (event: string, fn: (p: unknown) => unknown) => { handlers.set(event, [...(handlers.get(event) ?? []), fn]); },
   };
   const root = new FakeEl('body');
@@ -242,16 +245,16 @@ test('screenshots load through shot.read, images fit the frame, and a too_large 
       if (name === 'worktrees') return WTS;
       if (name === 'shot.read') {
         const path = (input as { path: string }).path;
-        const answer: ShotReadOutput = path === 'ok.png' ? { dataUrl: 'data:image/png;base64,AA==' } : { error: 'too_large', path };
+        const answer: ShotReadOutput = path === 'look-1/1-1280.png' ? { dataUrl: 'data:image/png;base64,AA==' } : { error: 'too_large', path };
         return answer;
       }
-      return dashFor({ screenshots: [{ name: 'look-1', task: 'T1', round: 1, urls: [{ n: 1, url: 'u', files: [shot('ok.png'), shot('big.png')] }] }] });
+      return dashFor({ screenshots: [{ name: 'look-1', task: 'T1', round: 1, urls: [{ n: 1, url: 'u', files: [shot('look-1/1-1280.png'), shot('look-1/2-1280.png')] }] }] });
     },
   });
   await root.all('tab')[5].press();
   await settle();
   assert.equal(callsOf('shot.read').length, 2);
-  assert.ok(root.textContent.includes('Screenshot too large, path: big.png'));
+  assert.ok(root.textContent.includes('Screenshot too large, path: look-1/2-1280.png'));
   assert.equal(root.tags('img').length, 1);
   assert.equal(root.tags('img')[0].src, 'data:image/png;base64,AA==');
   assert.ok(root.tags('img')[0].attrs.get('style')?.includes('max-width:100%'));
@@ -265,12 +268,12 @@ test('the zh-TW too-large text is exactly 截圖太大，路徑：<path>', async
         const answer: ShotReadOutput = { error: 'too_large', path: (input as { path: string }).path };
         return answer;
       }
-      return dashFor({ lang: 'zh-TW', screenshots: [{ name: 's', task: 't', round: 1, urls: [{ n: 1, url: 'u', files: [{ path: 'big.png', width: 1, bytes: 1 }] }] }] });
+      return dashFor({ lang: 'zh-TW', screenshots: [{ name: 's', task: 't', round: 1, urls: [{ n: 1, url: 'u', files: [{ path: 's/1-1280.png', width: 1, bytes: 1 }] }] }] });
     },
   });
   await root.all('tab')[5].press();
   await settle();
-  assert.ok(root.textContent.includes('截圖太大，路徑：big.png'));
+  assert.ok(root.textContent.includes('截圖太大，路徑：s/1-1280.png'));
 });
 
 test('long text wraps in pre blocks, so the frame never scrolls sideways', async () => {
@@ -322,17 +325,17 @@ const commentReply = (sendReply: unknown = { ok: true, sent: true }): Reply => (
   if (name === 'item.send') return sendReply;
   return dashFor({
     docs: {
-      product: { path: 'docs/cto_jev/PRODUCT.md', status: 'approved', sections: [{ heading: '一句話', line: 5, text: 'first line\nsecond' }] },
+      product: { path: 'docs/cto_jev/PRODUCT.md', status: 'approved', sections: [{ heading: '一句話', line: 5, text: 'first line\nsecond', quote: 'first line' }] },
       architecture: null,
       ux: { path: 'docs/cto_jev/UX.md', status: 'approved', sections: [] },
       design: { path: 'docs/cto_jev/DESIGN.md', status: 'approved', sections: [] },
     },
     features: [{
       slug: 'dashboard', status: 'active', purpose: 'p', code: [], pages: [], components: [], tasks: [],
-      concept: { path: 'docs/cto_jev/features/dashboard/CONCEPT.md', status: 'approved', sections: [{ heading: '商業規則', line: 9, text: 'rule line\nmore' }] },
+      concept: { path: 'docs/cto_jev/features/dashboard/CONCEPT.md', status: 'approved', sections: [{ heading: '商業規則', line: 9, text: 'rule line\nmore', quote: 'rule line' }] },
     }],
     pages: [{ id: '/orders', line: 12, text: '## /orders', features: [] }],
-    components: [{ name: 'Button', path: 'src/Button.tsx', story: null, line: 4, usedBy: [], plannedBy: [], shots: [] }],
+    components: [{ name: 'Button', path: 'src/Button.tsx', story: null, line: 4, quote: '- `Button` `src/Button.tsx` 按鈕', usedBy: [], plannedBy: [], shots: [] }],
   });
 };
 // Types `text` into the open comment box and presses 送出 on the n-th 留言 button of the tab.
@@ -374,7 +377,7 @@ test('each block has a 留言 button, and sending calls item.send with its file,
   await comment(root, 0, 'component');
   assert.equal(callsOf('item.send').length, 4);
   assert.deepEqual(callsOf('item.send')[3].input, {
-    id: 'A', item: { kind: 'comment', file: 'docs/cto_jev/DESIGN.md', line: 4, quote: null, text: 'component' },
+    id: 'A', item: { kind: 'comment', file: 'docs/cto_jev/DESIGN.md', line: 4, quote: '- `Button` `src/Button.tsx` 按鈕', text: 'component' },
   });
 });
 
@@ -396,29 +399,108 @@ test('a sent comment says sent, a saved one says it waits for the agent, and a r
   assert.ok(root.one('notice').textContent.includes('Not sent: unknown worktree, or the text is empty'));
 });
 
+test('a comment quotes the first line of a section as the file has it, indent kept', async () => {
+  const reply: Reply = (name, input) => {
+    if (name === 'worktrees') return WTS;
+    if (name === 'item.send') return { ok: true, sent: true };
+    return dashFor({ docs: { product: { path: 'docs/cto_jev/PRODUCT.md', status: 'approved', sections: [{ heading: '一句話', line: 5, text: 'indented', quote: '  indented' }] }, architecture: null, ux: null, design: null } });
+  };
+  const { root, callsOf } = await open({ reply });
+  await root.all('tab')[3].press();
+  await settle();
+  await comment(root, 0, 'x');
+  assert.equal(callsOf('item.send').length, 1);
+  assert.equal((callsOf('item.send')[0].input as { item: { quote: string } }).item.quote, '  indented');
+});
+
+test('a rejected item.send keeps the open box and its text, and the notice says why', async () => {
+  const reply: Reply = (name, input) => {
+    if (name === 'item.send') throw new Error('offline');
+    return commentReply()(name, input);
+  };
+  const { root, callsOf } = await open({ reply });
+  await root.all('tab')[0].press();
+  await settle();
+  await root.all('comment')[0].press();
+  await settle();
+  root.one('note-text').value = 'keep me';
+  await root.one('note-text').dispatch('input');
+  await root.one('note-send').press();
+  await settle();
+  assert.equal(callsOf('item.send').length, 1);
+  assert.equal(root.one('notice').textContent, 'Not sent: offline');
+  assert.equal(root.one('note-text').value, 'keep me');
+});
+
+test('a stale sign-off does not hold the error screen: a failed reload, then a good one, shows the new doc', async () => {
+  let mode: 'h1' | 'h2' | 'error' = 'h1';
+  const reply: Reply = (name) => {
+    if (name === 'worktrees') return WTS;
+    if (mode === 'error') return { error: 'failed', detail: 'boom' };
+    const hash = mode === 'h1' ? 'h-1' : 'h-2';
+    return dashFor({ pending: { signoff: [{ path: 'docs/cto_jev/PRODUCT.md', name: 'PRODUCT', status: 'draft', hash, text: `doc ${hash}` }], assumed: [], leftForUser: [], manual: [] } });
+  };
+  const { root, callsOf, emit } = await open({ reply });
+  assert.equal(callsOf('data.get').length, 1);
+  assert.ok(root.one('pending').textContent.includes('doc h-1'), 'positive control: the first read shows h-1');
+  mode = 'h2';
+  emit('agent.status.changed', { workspaceListId: 'A' });
+  await wait(2100);
+  assert.equal(callsOf('data.get').length, 2, 'the event reloaded');
+  assert.equal(root.all('stale').length, 1, 'the changed hash is marked stale');
+  mode = 'error';
+  emit('agent.status.changed', { workspaceListId: 'A' });
+  await wait(2100);
+  assert.equal(callsOf('data.get').length, 3, 'the failed reload happened');
+  assert.ok(root.textContent.includes('cto could not read this worktree: boom'));
+  mode = 'h2';
+  emit('agent.status.changed', { workspaceListId: 'A' });
+  await wait(2100);
+  assert.equal(callsOf('data.get').length, 4, 'the good reload happened');
+  assert.ok(!root.textContent.includes('could not read'), 'the good read replaces the error screen');
+  assert.ok(root.one('pending').textContent.includes('doc h-2'));
+  assert.equal(root.all('stale').length, 0);
+});
+
+test('the open comment box keeps its focus and typed text when an event reload redraws the page', async () => {
+  const { root, callsOf, emit } = await open({ reply: commentReply() });
+  await root.all('tab')[0].press();
+  await settle();
+  await root.all('comment')[0].press();
+  await settle();
+  root.one('note-text').focus();
+  root.one('note-text').value = 'half a sen';
+  await root.one('note-text').dispatch('input');
+  emit('agent.status.changed', { workspaceListId: 'A' });
+  await wait(2100);
+  assert.equal(callsOf('data.get').length, 2, 'the event reloaded the worktree');
+  assert.ok(root.one('note-text').focused, 'the redrawn input takes the focus back');
+  assert.equal(root.one('note-text').value, 'half a sen');
+});
+
 test('a component shows who plans it and its screenshots through shot.read, with too_large and refused text', async () => {
   const reply: Reply = (name, input) => {
     if (name === 'worktrees') return WTS;
     if (name === 'shot.read') {
       const path = (input as { path: string }).path;
-      const answer: ShotReadOutput = path === 'ok.png' ? { dataUrl: 'data:image/png;base64,AA==' }
-        : path === 'big.png' ? { error: 'too_large', path } : { error: 'refused', path };
+      const answer: ShotReadOutput = path === 'A-1-1/1-1280.png' ? { dataUrl: 'data:image/png;base64,AA==' }
+        : path === 'A-1-1/2-1280.png' ? { error: 'too_large', path } : { error: 'refused', path };
       return answer;
     }
-    // As cto emits them: `shots` names folders; the PNG paths are in `screenshots`. A-9-1 is not this component's.
+    // As cto emits them: `shots` names folders; the PNG paths are `<folder>/<n>-<width>.png`, listed in `screenshots`. A-9-1 is not this component's.
     const shot = (name: string, files: string[]) => ({ name, task: name.slice(0, 3), round: 1, urls: [{ n: 1, url: 'http://x', files: files.map((path) => ({ path, width: 1280, bytes: 10 })) }] });
     return dashFor({
-      components: [{ name: 'Button', path: 'src/Button.tsx', story: null, line: 4, usedBy: ['dashboard'], plannedBy: ['orders'], shots: ['A-1-1', 'A-2-1'] }],
-      screenshots: [shot('A-1-1', ['ok.png', 'big.png']), shot('A-2-1', ['no.png']), shot('A-9-1', ['other.png'])],
+      components: [{ name: 'Button', path: 'src/Button.tsx', story: null, line: 4, quote: null, usedBy: ['dashboard'], plannedBy: ['orders'], shots: ['A-1-1', 'A-2-1'] }],
+      screenshots: [shot('A-1-1', ['A-1-1/1-1280.png', 'A-1-1/2-1280.png']), shot('A-2-1', ['A-2-1/1-1280.png']), shot('A-9-1', ['A-9-1/1-1280.png'])],
     });
   };
   const { root, callsOf } = await open({ reply });
   await root.all('tab')[2].press();
   await settle();
-  assert.deepEqual(callsOf('shot.read').map((c) => (c.input as { path: string }).path).sort(), ['big.png', 'no.png', 'ok.png'], 'the PNGs of the named folders, never the folder names');
+  assert.deepEqual(callsOf('shot.read').map((c) => (c.input as { path: string }).path).sort(), ['A-1-1/1-1280.png', 'A-1-1/2-1280.png', 'A-2-1/1-1280.png'], 'the PNGs of the named folders, never the folder names');
   assert.ok(root.textContent.includes('planned by: orders'));
-  assert.ok(root.textContent.includes('Screenshot too large, path: big.png'));
-  assert.ok(root.textContent.includes('Could not read screenshot: no.png'));
+  assert.ok(root.textContent.includes('Screenshot too large, path: A-1-1/2-1280.png'));
+  assert.ok(root.textContent.includes('Could not read screenshot: A-2-1/1-1280.png'));
   assert.equal(root.tags('img').length, 1, 'the readable one is drawn');
 });
 
@@ -553,4 +635,92 @@ test('the stylesheet is one style element in the head, added at mount', async ()
   assert.ok(callsOf('data.get').length > 0);
   assert.equal(head.tags('style').length, 1);
   assert.equal(root.tags('style').length, 0);
+});
+
+test('only the first Status: line is cto metadata; a later "Status: draft means" line stays in the sign-off text', async () => {
+  const text = 'Status: draft\n\nStatus: draft means the doc is not signed yet';
+  const { root, callsOf } = await open({
+    reply: pendingReply([{ path: 'docs/cto_jev/features/a/CONCEPT.md', name: 'orders', status: 'draft', hash: 'h', text }]),
+  });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.ok(root.textContent.includes('Status: draft means the doc is not signed yet'));
+  assert.equal(root.textContent.split('Status:').length - 1, 1);
+});
+
+test('Refresh asks for a screenshot again after its read failed', async () => {
+  let fail = true;
+  const { root, callsOf } = await open({
+    reply: (name) => {
+      if (name === 'worktrees') return WTS;
+      if (name === 'shot.read') return fail ? { error: 'refused', path: 'look-1/1-1280.png' } : { dataUrl: 'data:image/png;base64,AA==' };
+      return dashFor({ screenshots: [{ name: 'look-1', task: 'T1', round: 1, urls: [{ n: 1, url: 'u', files: [{ path: 'look-1/1-1280.png', width: 1, bytes: 1 }] }] }] });
+    },
+  });
+  await root.all('tab')[5].press();
+  await settle();
+  assert.equal(callsOf('shot.read').length, 1);
+  fail = false;
+  await root.one('refresh').press();
+  await settle();
+  assert.equal(callsOf('shot.read').length, 2, 'Refresh drops the cached refusal and reads again');
+  assert.equal(root.tags('img').length, 1);
+});
+
+test('a worktree created while the view is open joins the dropdown, and the doc on screen is not re-read', async () => {
+  const list = [...WTS.worktrees];
+  const { root, callsOf, emit } = await open({
+    reply: (name) => (name === 'worktrees' ? { worktrees: list } : name === 'data.get' ? dashFor() : { ok: true }),
+  });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.equal(root.one('wt').children.length, 2);
+  list.push({ id: 'C', name: 'gamma', branch: 'new', path: 'C:/repo/c', state: 'active' });
+  emit('workspace.created', { workspaceListId: 'C' });
+  await settle();
+  assert.ok(callsOf('worktrees').length > 1);
+  assert.equal(root.one('wt').children.length, 3);
+  assert.equal(callsOf('data.get').length, 1);
+});
+
+test('without a shell in the frame, the Storybook button says it cannot open links and does not throw', async () => {
+  const { root, callsOf } = await open({
+    noShell: true,
+    reply: (name) => (name === 'worktrees' ? WTS : name === 'data.get'
+      ? dashFor({ components: [{ name: 'Button', path: 'src/Button.tsx', story: 'http://localhost:6006/x', line: 3, usedBy: [], plannedBy: [], shots: [] }] })
+      : { ok: true }),
+  });
+  await root.all('tab')[2].press();
+  await settle();
+  assert.ok(callsOf('data.get').length > 0);
+  assert.equal(root.all('storybook').length, 1);
+  await root.one('storybook').press();
+  assert.ok(root.textContent.includes('Orca cannot open links from this frame'));
+});
+
+test('the full view lists every Assumed and Decide item with its own 留言 button, past the first four', async () => {
+  const found = (line: number, text: string) => ({ file: 'docs/cto_jev/features/a/SPEC.md', line, text });
+  const assumed = Array.from({ length: 6 }, (_, i) => found(10 + i, `- Assumed: A${i}`));
+  const leftForUser = Array.from({ length: 5 }, (_, i) => found(30 + i, `- Decide: D${i}`));
+  const { root, callsOf } = await open({
+    reply: (name) => (name === 'worktrees' ? WTS : name === 'data.get'
+      ? dashFor({ pending: { signoff: [], assumed, leftForUser, manual: [] } })
+      : { ok: true }),
+  });
+  assert.ok(callsOf('data.get').length > 0);
+  const items = root.one('open-items');
+  assert.equal(items.children.length, 11);
+  assert.ok(root.textContent.includes('- Decide: D4'));
+  const buttons = items.all('comment');
+  assert.equal(buttons.length, 11);
+  // The last Decide item's button sends its own file, line and quote.
+  await buttons[10].press();
+  await settle();
+  root.one('note-text').value = 'hi';
+  await root.one('note-text').dispatch('input');
+  await root.one('note-send').press();
+  await settle();
+  const sent = callsOf('item.send');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].input, {
+    id: 'A', item: { kind: 'leftForUser', file: 'docs/cto_jev/features/a/SPEC.md', line: 34, quote: '- Decide: D4', text: 'hi' },
+  });
 });

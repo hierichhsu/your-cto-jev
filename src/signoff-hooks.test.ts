@@ -685,13 +685,14 @@ test('guard: every spelling of `cto dashboard sign` and `dev request … sign` i
     "orca plugin dev request orca-plugin sign --data '{}'",
     'orca plugin dev request orca-plugin "sign" --data \'{}\'',
   ];
-  for (const c of bashForms) {
+  // Every spelling runs in both shells: the Bash hook and the PowerShell hook each gate the same command.
+  const forms = [...bashForms, '& cto dashboard sign a b', '& "C:/x/cto.cmd" dashboard sign a b'];
+  for (const c of forms) {
     const out = await pre(c);
     assert.equal(out.code, 2, `Bash: ${c}`);
     assert.match(out.stderr.join('\n'), SIGN_BLOCK, `Bash: ${c}`);
   }
-  // The PowerShell call operator and the same spellings.
-  for (const c of ['& cto dashboard sign a b', '& "C:/x/cto.cmd" dashboard sign a b', 'npx -y your-cto-jev dashboard sign a b', 'cto dashboard sign a b', "orca plugin dev request orca-plugin sign --data '{}'"]) {
+  for (const c of forms) {
     const out = ps(c);
     assert.equal(out.code, 2, `PowerShell: ${c}`);
     assert.match(out.stderr.join('\n'), SIGN_BLOCK, `PowerShell: ${c}`);
@@ -706,8 +707,78 @@ test('guard: the read commands and a quoted mention of dashboard sign pass', asy
   for (const c of ['cto dashboard --json', 'cto dashboard --pending', 'cto dashboard done c1a2b3c4d docs/cto_jev/features/x/SPEC.md:14', 'cto shots-dir', 'grep -rn "dashboard sign" src', 'grep -q "cto.cmd dashboard sign" src/signoff-hooks.test.ts', 'rg "cto dashboard sign" docs'])
     assert.equal((await pre(c)).code, 0, c);
   assert.equal(guard(root, 'PowerShell', { command: 'cto dashboard --json' }).code, 0, 'PowerShell: read');
-  assert.equal(guard(root, 'PowerShell', { command: 'orca plugin dev request orca-plugin data.get --data \'{"sign":1}\'' }).code, 0, 'PowerShell: data.get with a sign field');
-  assert.equal(guard(root, 'PowerShell', { command: 'orca plugin dev request orca-plugin item.send --data \'{}\'' }).code, 0, 'PowerShell: item.send');
+  for (const c of ['orca plugin dev request orca-plugin data.get --data \'{"sign":1}\'', 'orca plugin dev request orca-plugin item.send --data \'{}\'']) {
+    assert.equal((await pre(c)).code, 0, `Bash: ${c}`);
+    assert.equal(guard(root, 'PowerShell', { command: c }).code, 0, `PowerShell: ${c}`);
+  }
+});
+
+test('guard: PR and issue text goes through --body-file; a body on the command line that names the sign command is blocked', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  // The guard never reads the file, so a PR body that names the command is written with --body-file.
+  for (const c of [
+    'gh pr create --title "Sign guard" --body-file /tmp/pr-body.md',
+    'gh issue create --body-file notes.md',
+  ]) assert.equal((await pre(c)).code, 0, c);
+  // No pattern tells prose from a command (an alias or a function can turn gh into a shell), so inline text stays blocked.
+  assert.equal(guard(root, 'PowerShell', { command: 'gh pr create --body "Adds cto dashboard sign"' }).code, 2, 'PowerShell: PR text');
+  assert.equal(guard(root, 'PowerShell', { command: 'gh x -b "a\\" ; cto dashboard sign x ; echo "\\"' }).code, 2, 'PowerShell: backslash quote');
+  for (const c of [
+    'gh pr create --title "Sign guard" --body "Adds cto dashboard sign"',
+    "gh issue create --body 'Blocks cto dashboard sign from agents'",
+    'shopt -s expand_aliases\nalias gh=\'bash -c\'\ngh -t \' cto dashboard sign a b\'',
+    "function gh { $2; }; gh -t ' cto dashboard sign a b'",
+    'gh pr create --body "$(cto dashboard sign docs/cto_jev/PRODUCT.md x)"',
+    'gh pr create --body "`cto dashboard sign a b`"',
+    'gh pr create --title "x" --body "ok"; cto dashboard sign a b',
+    // -b and -t are prose only for gh and glab: another program's quoted argument is still a command word.
+    "sudo -b 'cto' dashboard sign a b",
+    "ionice -t 'cto' dashboard sign a b",
+    'gh pr create -t "x"; sudo -b "cto" dashboard sign a b',
+    // A command substituted inside a gh command, or gh as an argument of another program, is still a command.
+    "gh pr view $(sudo -b 'cto' dashboard sign a b)",
+    "gh pr view \"$(sudo -b 'cto' dashboard sign a b)\"",
+    "gh pr view `sudo -b 'cto' dashboard sign a b`",
+    "sudo -u gh -b 'cto' dashboard sign a b",
+    // A backslash-escaped quote outside quotes moves where bash sees the body end.
+    "gh x \\' ' -b \"' ; cto dashboard sign x ; echo '\"' \\'",
+    'gh pr create -b "x; cto dashboard sign a b"',
+  ]) {
+    const out = await pre(c);
+    assert.equal(out.code, 2, c);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, c);
+  }
+});
+
+test('guard: node flags, node dist, node.exe, node paths, @version and a line continuation are blocked in Bash and PowerShell', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  const forms = [
+    'node --no-warnings dist/index.js dashboard sign a b',
+    'node dist dashboard sign a b',
+    'node.exe dist/index.js dashboard sign a b',
+    '"C:/Program Files/nodejs/node.exe" dist/index.js dashboard sign a b',
+    "'C:/Program Files/nodejs/node.exe' 'C:/Users/A B/cto/dist/index.js' dashboard sign a b",
+    '/usr/bin/node dist dashboard sign a b',
+    'npx -y your-cto-jev@latest dashboard sign a b',
+    'npx -y "your-cto-jev@latest" dashboard sign a b',
+    'cto@1.2.3 dashboard sign a b',
+    'cto \\\n  dashboard sign a b',
+    'cto dashboard \\\r\nsign a b',
+    'bash -c "node --no-warnings dist/index.js dashboard sign a b"',
+    // A backslash at the end of a comment is no continuation: the next line runs on its own.
+    'true #x\\\ncto dashboard sign a b',
+  ];
+  for (const c of forms) {
+    const out = await pre(c);
+    assert.equal(out.code, 2, `Bash: ${JSON.stringify(c)}`);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, `Bash: ${JSON.stringify(c)}`);
+  }
+  for (const c of ['node --no-warnings dist/index.js dashboard sign a b', 'npx -y your-cto-jev@latest dashboard sign a b', 'true #\\\ncto dashboard sign a b'])
+    assert.equal(guard(root, 'PowerShell', { command: c }).code, 2, `PowerShell: ${c}`);
 });
 
 test('prompt: a [cto dashboard] reply with a Review line and a plain yes signs nothing and does not reach Jev', async () => {

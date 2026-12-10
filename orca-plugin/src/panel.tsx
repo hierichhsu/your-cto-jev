@@ -5,7 +5,7 @@ import {
 } from 'orca';
 import type { OrcaNode, PanelContext } from 'orca';
 import type {
-  Dashboard, DataGetOutput, DashboardPending, Found, InboxItem, ItemDraft, Lang, Worktree, WorktreeState,
+  Dashboard, DataGetOutput, DashboardPending, Found, InboxItem, ItemDraft, Lang, ManualItem, Worktree, WorktreeState,
 } from './protocol';
 
 const INDEX = 'docs/cto_jev/INDEX.md';
@@ -110,26 +110,30 @@ const confirmPending = (box: InboxItem[], id: string, taskId: string) =>
     && (i.text === `${taskId} manual 已確認` || i.text === `${taskId} manual confirmed`));
 
 export function setup(ctx: PanelContext) {
+  // Trailing: the read happens 2 s after the last event, so the agent's final write is always seen. The worktree list is
+  // read first, in the same timer, so a worktree created just now is in the list before it is checked.
   const schedule = (id: string) => {
-    if (!read(worktrees)?.some((w) => w.id === id)) return;
     clearTimeout(timers.get(id));
-    // Trailing: the read happens 2 s after the last event, so the agent's final write is always seen.
     timers.set(id, setTimeout(() => {
       timers.delete(id);
-      void loadDash(id);
+      // A failed list read still reads the worktree, as before the list was read here.
+      void refreshWorktrees().then((list) => (list.some((w) => w.id === id) ? loadDash(id) : undefined), () => loadDash(id));
     }, DEBOUNCE_MS));
   };
   ctx.subscriptions.push(on('agent.status.changed', (e) => {
-    if (!e.workspaceListId) return;
-    void refreshWorktrees();
-    schedule(e.workspaceListId);
+    if (e.workspaceListId) schedule(e.workspaceListId);
   }));
   ctx.subscriptions.push(on('workspace.changed', (e) => {
     const id = e.context?.workspaceId;
-    if (!id) return;
-    void refreshWorktrees();
-    schedule(id);
+    if (id) schedule(id);
   }));
+  ctx.subscriptions.push(on('workspace.created', (e) => {
+    void refreshWorktrees();
+    if (e.workspaceListId) schedule(e.workspaceListId);
+  }));
+  ctx.subscriptions.push(on('workspace.removed', () => void refreshWorktrees()));
+  // The worker posts `signed` after a sign succeeds; the doc leaves the list without waiting for an event or Refresh.
+  ctx.subscriptions.push(plugin.on('signed', (e) => void loadDash(e.id)));
   ctx.subscriptions.push(storage.onDidChange((c) => {
     if (c.key === INBOX) void reloadInbox();
   }));
@@ -166,14 +170,15 @@ function signRow(w: Worktree, s: { path: string; name: string }, t: Tr): OrcaNod
 function commentRow(w: Worktree, kind: 'assumed' | 'leftForUser', f: Found, t: Tr): OrcaNode {
   const draft: ItemDraft = { kind, file: f.file, line: f.line, quote: f.text, text: '' };
   const n: Note = { id: w.id, key: keyOf(w.id, draft, null), mode: 'comment', taskId: null, draft };
-  return itemRow(kind === 'assumed' ? t('假設', 'Assumed') : t('待決定', 'Decide'), 'neutral', `${shortPath(f.file)}:${f.line}`, f.text.replace(/^[-*]\s*(Assumed:\s*)?/, ''),
+  // Indented and bare `Assumed:` lines are what cto returns too; the badge already says Assumed.
+  return itemRow(kind === 'assumed' ? t('假設', 'Assumed') : t('待決定', 'Decide'), 'neutral', `${shortPath(f.file)}:${f.line}`, f.text.replace(/^\s*(?:[-*]\s+)?(?:Assumed:\s*)?/, ''),
     [<Button variant="ghost" size="sm" onPress={guard(() => openNote(n))}>{t('留言', 'Comment')}</Button>],
     [read(note)?.key === n.key ? noteBox(n, t) : null]);
 }
 
-function manualRow(w: Worktree, m: { id: string; what: string; where: string | null; file: string; line: number }, done: boolean, t: Tr): OrcaNode {
-  // The task line's text is what the worker finds again when the line has moved; `what` is the manual item's text.
-  const draft: ItemDraft = { kind: 'manual', file: m.file, line: m.line, quote: m.what, text: '' };
+function manualRow(w: Worktree, m: ManualItem, done: boolean, t: Tr): OrcaNode {
+  // The raw task line is what the worker finds again when the line has moved; `what` is the look text shown on the row.
+  const draft: ItemDraft = { kind: 'manual', file: m.file, line: m.line, quote: m.task, text: '' };
   const comment: Note = { id: w.id, key: keyOf(w.id, draft, m.id), mode: 'comment', taskId: null, draft };
   const problem: Note = { ...comment, key: `${comment.key}|problem`, mode: 'problem', taskId: m.id };
   const open = read(note)?.key;
@@ -271,10 +276,15 @@ export default function Panel(): OrcaNode {
   let total = 0;
   for (const w of list) {
     const d = dash[w.id];
-    if (!d) continue;
+    // Every worktree keeps its branch and agent state, even before its data arrives or when it failed.
+    const where = <Text muted truncate>{`${w.name} · ${w.branch ?? ''} · ${tr2(w.state, t)}`}</Text>;
+    if (!d) {
+      problems.push(where);
+      continue;
+    }
     if ('error' in d) {
-      if (d.error === 'too_large') problems.push(<Callout tone="warning">{`${t('資料太大：', 'Data too large: ')}${w.name}`}</Callout>);
-      if (d.error === 'failed') problems.push(<Callout tone="warning">{`${t('讀取失敗：', 'Could not read: ')}${w.name}${t('：', ': ')}${d.detail}`}</Callout>);
+      if (d.error === 'too_large') problems.push(<Callout tone="warning">{`${t('資料太大：', 'Data too large: ')}${w.name}`}</Callout>, where);
+      if (d.error === 'failed') problems.push(<Callout tone="warning">{`${t('讀取失敗：', 'Could not read: ')}${w.name}${t('：', ': ')}${d.detail}`}</Callout>, where);
       continue;
     }
     if (!d.flow) continue;

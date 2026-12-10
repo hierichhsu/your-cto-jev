@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, promises as fs, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -304,6 +305,44 @@ test('item.send returns sent false when no agent is done, and the item waits', a
   assert.equal(sendsOf(w).length, 1);
 });
 
+test('comments left while the agent works go out in messages that fit 4,096 characters, the rest on the next done', async () => {
+  let agents = [agent('t1', 'working')];
+  const w = await mountWorker(worker, { host: makeHost({ agents: () => agents }) });
+  const item = (c: string) => ({ kind: 'comment' as const, file: null, line: null, quote: null, text: c.repeat(2000) });
+  await w.request('item.send', { id: 'A', item: item('a') });
+  await w.request('item.send', { id: 'A', item: item('b') });
+  assert.equal(inboxOf(w).length, 2);
+  agents = [agent('t1', 'done')];
+  await w.emit('agent.status.changed', agentEvent('A', 't1', 'done'));
+  assert.equal(sendsOf(w).length, 1);
+  assert.ok(sendsOf(w)[0].text.length <= 4096);
+  assert.ok(sendsOf(w)[0].text.includes('a'.repeat(2000)) && !sendsOf(w)[0].text.includes('b'.repeat(2000)));
+  assert.deepEqual(inboxOf(w).map((i) => i.sentAt !== null), [true, false]);
+  await w.emit('agent.status.changed', agentEvent('A', 't1', 'done'));
+  assert.equal(sendsOf(w).length, 2);
+  assert.ok(sendsOf(w)[1].text.includes('b'.repeat(2000)));
+  assert.deepEqual(inboxOf(w).map((i) => i.sentAt !== null), [true, true]);
+});
+
+test('a comment whose text and file path fill the cap still fits one terminal message, with the moved notice', async () => {
+  const w = await mountWorker(worker, { host: makeHost({ agents: () => [agent('t1')] }) });
+  const file = `docs/${'x'.repeat(195)}.md`;
+  const item = (n: number) => ({ kind: 'assumed' as const, file, line: 3, quote: '- Assumed: gone', text: 'y'.repeat(n) });
+  assert.deepEqual(await w.request('item.send', { id: 'A', item: item(3500 - file.length + 1) }), { error: 'refused' });
+  assert.deepEqual(await w.request('item.send', { id: 'A', item: item(3500 - file.length) }), { ok: true, sent: true });
+  assert.equal(sendsOf(w).length, 1);
+  assert.ok(sendsOf(w)[0].text.length <= 4096, `length ${sendsOf(w)[0].text.length}`);
+  assert.ok(sendsOf(w)[0].text.includes(file));
+});
+
+test('item.send refuses a quote that is neither a string nor null', async () => {
+  const w = await mountWorker(worker, { host: makeHost({ agents: () => [agent('t1')] }) });
+  const r = await w.request('item.send', { id: 'A', item: { kind: 'comment', file: null, line: null, text: 'hi' } as never });
+  assert.deepEqual(r, { error: 'refused' });
+  assert.equal(inboxOf(w).length, 0);
+  assert.equal(sendsOf(w).length, 0);
+});
+
 test('item.send with two calls at once keeps both items in the inbox', async () => {
   const w = await mountWorker(worker, { host: makeHost() });
   const draft = { kind: 'comment' as const, file: null, line: null, quote: null, text: 'hi' };
@@ -323,6 +362,8 @@ test('manual writes the fixed text in the worktree language', async () => {
   await w.request('manual', { id: 'A', taskId: 'ORD-3', ok: false, text: '太擠' });
   assert.equal(inboxOf(w)[1].text, 'ORD-3 manual has a problem: 太擠');
   assert.deepEqual(await w.request('manual', { id: 'A', taskId: 'ORD-3', ok: false, text: ' ' }), { error: 'refused' });
+  // A task id is bounded, so it cannot push one message over the terminal's limit.
+  assert.deepEqual(await w.request('manual', { id: 'A', taskId: 'X'.repeat(65), ok: true }), { error: 'refused' });
   assert.equal(inboxOf(w).length, 2);
 });
 
@@ -623,5 +664,116 @@ test('shot.read refuses a link inside the shots folder that points outside it', 
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
     await fs.rm(outside, { recursive: true, force: true });
+  }
+});
+
+test('findCtoBin on Windows finds cto.exe, and prefers cto.cmd when both sit in one folder', async () => {
+  const exeDir = mkdtempSync(join(tmpdir(), 'cto-exe-'));
+  const bothDir = mkdtempSync(join(tmpdir(), 'cto-both-'));
+  try {
+    writeFileSync(join(exeDir, 'cto.exe'), '');
+    writeFileSync(join(bothDir, 'cto.exe'), '');
+    writeFileSync(join(bothDir, 'cto.cmd'), '');
+    process.env.PATH = [exeDir, bothDir].join(delimiter);
+    assert.equal(await worker.findCtoBin('win32'), join(exeDir, 'cto.exe'));
+    process.env.PATH = [bothDir].join(delimiter);
+    assert.equal(await worker.findCtoBin('win32'), join(bothDir, 'cto.cmd'));
+    // Off Windows the name is plain cto, so a cto.exe alone is not found.
+    process.env.PATH = [exeDir].join(delimiter);
+    assert.equal(await worker.findCtoBin('linux'), undefined);
+  } finally {
+    await fs.rm(exeDir, { recursive: true, force: true });
+    await fs.rm(bothDir, { recursive: true, force: true });
+  }
+});
+
+test('a done event reads the language before it sends, so a zh-TW worktree is not sent in English after a restart', async () => {
+  reply = (c) => (isLookup(c) ? ok(notRepo) : ok(dash({ lang: 'zh-TW' })));
+  const w = await mountWorker(worker, { host: makeHost({ agents: () => [agent('t1')], storage: { inbox: [seed('c1', 'A')] } }) });
+  await w.emit('agent.status.changed', agentEvent('A', 't1', 'done'));
+  assert.ok(runsOf('--pending').length > 0);
+  assert.equal(sendsOf(w).length, 1);
+  assert.ok(sendsOf(w)[0].text.includes('使用者在 plugin 上的回覆'));
+});
+
+test('a done event sends nothing while the language is unknown and cto cannot say it', async () => {
+  reply = (c) => (isLookup(c) ? ok(notRepo) : ok('', 1));
+  const w = await mountWorker(worker, { host: makeHost({ agents: () => [agent('t1')], storage: { inbox: [seed('c1', 'A')] } }) });
+  await w.emit('agent.status.changed', agentEvent('A', 't1', 'done'));
+  assert.ok(runsOf('--pending').length > 0);
+  assert.equal(sendsOf(w).length, 0);
+  assert.equal(inboxOf(w)[0].sentAt, null);
+});
+
+test('C1 controls and bidi overrides in a reply become spaces too', async () => {
+  const w = await mountWorker(worker, { host: makeHost({ agents: () => [agent('t1')] }) });
+  const c1 = String.fromCharCode(0x9b);
+  const bidi = String.fromCharCode(0x202e);
+  await w.request('item.send', { id: 'A', item: { kind: 'comment', file: null, line: null, quote: null, text: `a${c1}b${bidi}c` } });
+  assert.equal(sendsOf(w).length, 1);
+  assert.ok(sendsOf(w)[0].text.includes('→ 「a b c」'));
+});
+
+test('item.send refuses text or quote over 3,500 characters and an unknown kind', async () => {
+  const w = await mountWorker(worker, { host: makeHost({ agents: () => [agent('t1')] }) });
+  const base = { kind: 'comment' as const, file: null, line: null, quote: null, text: 'hi' };
+  assert.deepEqual(await w.request('item.send', { id: 'A', item: { ...base, text: 'x'.repeat(3501) } }), { error: 'refused' });
+  assert.deepEqual(await w.request('item.send', { id: 'A', item: { ...base, quote: 'q'.repeat(3501) } }), { error: 'refused' });
+  assert.deepEqual(await w.request('item.send', { id: 'A', item: { ...base, kind: 'bogus' as never } }), { error: 'refused' });
+  assert.equal(sendsOf(w).length, 0);
+  assert.equal(inboxOf(w).length, 0);
+  // Control: a text right at the limit is sent: with the cto header it still fits Orca's 4,096-character
+  // terminal.sendText limit, so no accepted comment waits forever.
+  assert.deepEqual(await w.request('item.send', { id: 'A', item: { ...base, text: 'x'.repeat(3500) } }), { ok: true, sent: true });
+  assert.equal(sendsOf(w).length, 1);
+});
+
+test('a quote file that is a folder is not read, and the reply says the line moved', async () => {
+  const repo = await tempRepo([]);
+  try {
+    const spec = join(repo, 'docs/cto_jev/features/a/SPEC.md');
+    await fs.rm(spec);
+    await fs.mkdir(spec);
+    const w = await mountWorker(worker, { host: makeHost({ workspaces: [wt('A', { path: repo })], agents: () => [agent('t1')] }) });
+    await w.request('item.send', { id: 'A', item: { kind: 'assumed', file: 'docs/cto_jev/features/a/SPEC.md', line: 5, quote: '- Assumed: X', text: 'ok' } });
+    assert.equal(sendsOf(w).length, 1);
+    assert.ok(sendsOf(w)[0].text.includes('moved'));
+  } finally {
+    await fs.rm(repo, { recursive: true, force: true });
+  }
+});
+
+test('a successful sign posts signed to the panels; a refused one posts nothing', async () => {
+  const signoff = [{ path: 'docs/cto_jev/features/a/CONCEPT.md', name: 'orders', status: 'draft', hash: 'h', text: '' }];
+  reply = (c) => {
+    if (isLookup(c)) return ok(notRepo);
+    if (c.args.includes('sign')) return ok('', signCode);
+    return ok(dash({ pending: { signoff, assumed: [], leftForUser: [], manual: [] } }));
+  };
+  let signCode = 0;
+  const w = await mountWorker(worker, { host: makeHost() });
+  assert.deepEqual(await w.request('sign', { id: 'A', path: 'docs/cto_jev/features/a/CONCEPT.md', hash: 'h' }), { ok: true });
+  assert.equal(runsOf('sign').length, 1);
+  assert.deepEqual(w.posts.map((p) => p.payload), [{ id: 'A' }]);
+  signCode = 3;
+  assert.equal((await w.request('sign', { id: 'A', path: 'docs/cto_jev/features/a/CONCEPT.md', hash: 'h' }) as { error?: string }).error, 'refused');
+  assert.equal(runsOf('sign').length, 2);
+  assert.equal(w.posts.length, 1);
+});
+
+// FIFOs exist on POSIX only (mkfifo). Before the O_NONBLOCK open, this send hung on the open forever.
+test('a quote file that is a FIFO is refused without blocking the send', async () => {
+  if (WIN) return;
+  const repo = await tempRepo([]);
+  try {
+    const spec = join(repo, 'docs/cto_jev/features/a/SPEC.md');
+    await fs.rm(spec);
+    execFileSync('mkfifo', [spec]);
+    const w = await mountWorker(worker, { host: makeHost({ workspaces: [wt('A', { path: repo })], agents: () => [agent('t1')] }) });
+    await w.request('item.send', { id: 'A', item: { kind: 'assumed', file: 'docs/cto_jev/features/a/SPEC.md', line: 5, quote: '- Assumed: X', text: 'ok' } });
+    assert.equal(sendsOf(w).length, 1);
+    assert.ok(sendsOf(w)[0].text.includes('moved'));
+  } finally {
+    await fs.rm(repo, { recursive: true, force: true });
   }
 });
