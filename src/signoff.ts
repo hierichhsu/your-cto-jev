@@ -1,8 +1,9 @@
 // Sign-off guard helpers (pure): which doc a path or command touches, what an edit produces, and whether the
 // change is the CTO approving its own doc. The hook wiring (I/O, messages) lives elsewhere.
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { posix } from 'node:path';
-import { docStatus, FLOW_DIR } from './flow.js';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { docStatus, FLOW_DIR, listFeatures } from './flow.js';
 import { maskSensitiveState } from './masker.js';
 
 // SPEC.md is not here: the CTO derives it from the signed CONCEPT, and tests and reviews judge it, not the user.
@@ -98,6 +99,15 @@ export function afterEdit(before: string | undefined, toolName: 'Edit' | 'Write'
 
 // Everything but the Status line.
 export const protectedText = (text: string) => text.replace(/\r\n/g, '\n').split('\n').filter((l) => docStatus(l) === 'missing').join('\n');
+
+const readOr = (path: string) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
+export const signoffDocPaths = (root: string) => [
+  ...['PRODUCT.md', 'ARCHITECTURE.md', 'UX.md'].map((f) => `${FLOW_DIR}/${f}`),
+  ...listFeatures(root).map((s) => `${FLOW_DIR}/features/${s}/CONCEPT.md`),
+];
+/** The signed content: everything but the Status line, which draft -> edit -> approved round trips change and restore. */
+export const docHash = (root: string, f: string) => createHash('sha256').update(protectedText(readOr(join(root, f)))).digest('hex');
+export const docName = (f: string) => (f.endsWith('/CONCEPT.md') ? f.split('/').at(-2)! : f.split('/').at(-1)!.replace(/\.md$/, '')).toLowerCase();
 
 /** For a sign-off doc. before undefined = new file. Demoting to draft is always ok. */
 export function guardVerdict(before: string | undefined, after: string): 'ok' | 'self_approve' | 'protected_edit' {

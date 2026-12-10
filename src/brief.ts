@@ -70,7 +70,7 @@ const readUx = (root: string): string | undefined => {
   try { return readFileSync(join(root, FLOW_DIR, 'UX.md'), 'utf8'); } catch { return undefined; }
 };
 /** The backticked identifier of each `- `x`` line under `## <heading>`, up to the next `## `. */
-const pagesUnder = (text: string, heading: string): string[] => {
+export const pagesUnder = (text: string, heading: string): string[] => {
   const lines = text.split(/\r?\n/);
   const start = lines.findIndex((l) => new RegExp(`^##\\s*${heading}\\s*$`).test(l));
   if (start < 0) return [];

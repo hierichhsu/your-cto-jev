@@ -79,8 +79,8 @@ const COUNT_LINE = /^\s*- (?:Round \d+|第\s*\d+\s*輪)/;
 const MARK = /Round \d+|第\s*\d+\s*輪/g;
 const HEADING = /^##\s+(.*)$/;
 const DATE = /\d{4}-\d{2}-\d{2}/;
-const LEFT_START = /^\s*(?:-\s+)?(?:\(prototype\)\s*)?Left for the user/;
-const LEFT_ITEM = /^\s*- P[123]\b/;
+export const LEFT_START = /^\s*(?:-\s+)?(?:\(prototype\)\s*)?Left for the user/;
+export const LEFT_ITEM = /^\s*- P[123]\b/;
 
 /** P1/P2/P3 in one round's text: the number after the label wins; otherwise the number before it; else 0. */
 function countOf(seg: string, key: string): number {
@@ -103,16 +103,21 @@ function countLine(line: string): { rounds: number; p1: number; p23: number } {
   return { rounds: marks.length, p1, p23 };
 }
 
+/** Every `## ` section in file order; start is the 1-based line of its heading. Text before the first heading belongs to none. */
+export function reviewSections(text: string): { heading: string; start: number; lines: string[] }[] {
+  const sections: { heading: string; start: number; lines: string[] }[] = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    const h = HEADING.exec(line);
+    if (h) sections.push({ heading: h[1].trim(), start: i + 1, lines: [] });
+    else sections.at(-1)?.lines.push(line);
+  });
+  return sections;
+}
+
 /** Dated `## ` sections with at least one count line, in file order. */
 function parseReviews(text: string): { heading: string; review: Review }[] {
-  const sections: { heading: string; lines: string[] }[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const h = HEADING.exec(line);
-    if (h) sections.push({ heading: h[1].trim(), lines: [] });
-    else sections.at(-1)?.lines.push(line); // text before the first heading belongs to no review
-  }
   const out: { heading: string; review: Review }[] = [];
-  for (const { heading, lines } of sections) {
+  for (const { heading, lines } of reviewSections(text)) {
     const date = DATE.exec(heading)?.[0];
     const counts = lines.filter((l) => COUNT_LINE.test(l));
     if (!date || counts.length === 0) continue;

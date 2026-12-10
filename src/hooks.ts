@@ -11,7 +11,7 @@ import { agentNames, agents, hookCommand, promptOutput, type Agent, type GuardIn
 import { ACCEPT, acceptValue, BOX, droppedUnreported, isCodeFile, isDropped, isManual, isManualAccept, isNoRed, lookText, taskId, taskName, reviewMessage, tickedItems, tickedKey, turnActions, turnCounts, turnState } from './turn.js';
 import { shellRemoves, shellWrites } from './shellwrites.js';
 import { isCodeFile as isCountedCode } from './tests.js';
-import { afterEdit, guardVerdict, powershellHitsSignoffDoc, protectedText, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffState } from './signoff.js';
+import { afterEdit, docHash, docName, guardVerdict, powershellHitsSignoffDoc, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffDocPaths, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
 import { DECISIONS_KEPT, DECISION_STATE_CHARS, claimTurnWarning, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
 import { chunkDiff, filterDiff, pool, splitFiles } from './diff.js';
@@ -1350,13 +1350,7 @@ function recordBaseline(input: PromptInput, { root }: Env) {
   saveKeeping(root, brain);
 }
 
-const signoffDocPaths = (root: string) => [
-  ...['PRODUCT.md', 'ARCHITECTURE.md', 'UX.md'].map((f) => `${FLOW_DIR}/${f}`),
-  ...listFeatures(root).map((s) => `${FLOW_DIR}/features/${s}/CONCEPT.md`),
-];
 const approvedDocs = (root: string) => signoffDocPaths(root).filter((f) => docStatus(readOr(join(root, f))) === 'approved');
-/** The signed content: everything but the Status line, which draft -> edit -> approved round trips change and restore. */
-const docHash = (root: string, f: string) => createHash('sha256').update(protectedText(readOr(join(root, f)))).digest('hex');
 
 /**
  * At stop: a sign-off doc approved during the turn, but not by the sign-off hook (a glob, a variable, a script the
@@ -1392,7 +1386,6 @@ const SHORT_YES = new RegExp(`^${YES}${PARTICLE}${END}$`, 'iu');
 // The yes word (and its particle) must end at a separator: "好像少了一個欄位" opens with 好 but is no yes.
 const LEADING_YES = new RegExp(`^${YES}${PARTICLE}(?=[\\s,，、.。!！~;；:：]|$)`, 'iu');
 const NAMED_YES = [new RegExp(`^(.+?)[\\s,，、]*${YES}${END}$`, 'iu'), new RegExp(`^${YES}[\\s,，、]+(.+?)${END}$`, 'iu')];
-const docName = (f: string) => (f.endsWith('/CONCEPT.md') ? f.split('/').at(-2)! : f.split('/').at(-1)!.replace(/\.md$/, '')).toLowerCase();
 // Alone, "all" and "全部" mean every listed draft ("ok all"). "都" is only filler next to names ("imports 跟 catalog 都 ok"):
 // a bare "都可以" may answer another question ("A or B?"), so it goes to Jev, which reads the whole message.
 const ALL = new Set(['all', '全部']);
@@ -1449,7 +1442,7 @@ async function signoffReply(input: PromptInput, { root, lang, now }: Env): Promi
 }
 
 /** Sets every file to approved, or none when one is no longer a draft; the output in the given hook event's shape. */
-function signDocs(root: string, lang: Lang, files: string[], event?: string): { signed: string[]; out: HookOutput } {
+export function signDocs(root: string, lang: Lang, files: string[], event?: string): { signed: string[]; out: HookOutput } {
   // Jev took a while: sign only if every file is still a draft now.
   const texts = files.map((f) => readOr(join(root, f)));
   if (texts.some((x) => docStatus(x) !== 'draft')) return { signed: [], out: SILENT };
