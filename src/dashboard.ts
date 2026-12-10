@@ -2,17 +2,18 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { loadBrain, loadConfig } from './brain.js';
+import { join, resolve, sep } from 'node:path';
+import { baselineMap, loadBrain, loadConfig, saveBrain, withBrainLock } from './brain.js';
 import { flowIssues, pagesUnder } from './brief.js';
 import { componentUsage, designDocPath, type ComponentUse } from './components.js';
 import { docStatus, featureIndex, FLOW_DIR, loadTasks, openTasks, type FeatureRow, type Task } from './flow.js';
+import { signDocs } from './hooks.js';
 import { detectLang, type Lang } from './i18n.js';
 import { LEFT_ITEM, LEFT_START, reviewSections } from './metrics.js';
-import { docHash, docName } from './signoff.js';
+import { docHash, docName, signoffDoc, signoffDocPaths } from './signoff.js';
 import { isManualAccept, lookText } from './turn.js';
 
-// `cto dashboard --json` data: what the Orca plugin and the cto view show. Read-only: no file is written, Jev is not
+// `cto dashboard --json` data: what the Orca plugin and the cto view show. `dashboardData` is read-only (only sign and done write), Jev is not
 // called, INDEX.md is not refreshed. A part that cannot be read goes empty and is named in `issues`; the rest still prints.
 
 const SCHEMA = 1;
@@ -185,8 +186,8 @@ export function dashboardData(root: string, opts: { pending?: boolean } = {}): D
     leftForUser: part<Found[]>('pending.leftForUser', [], () => leftForUser(r, rows)),
     manual: manualItems(tasks),
   };
-  const done = (loadBrain(r) as { dashboard_done?: unknown }).dashboard_done;
-  const head: Dashboard = { ...base, flow: true, root: r, branch: git.branch, stage, lang, pending, handled: Array.isArray(done) ? done as Handled[] : [] };
+  const done = loadBrain(r).dashboard_done;
+  const head: Dashboard = { ...base, flow: true, root: r, branch: git.branch, stage, lang, pending, handled: Array.isArray(done) ? done : [] };
   if (opts.pending) return head;
 
   const usage = part<ComponentUse[]>('components', [], () => componentUsage(r));
@@ -241,4 +242,61 @@ export function dashboardData(root: string, opts: { pending?: boolean } = {}): D
     screenshots: shots,
     issues: [...flowIss, ...issues],
   };
+}
+
+export interface Result { code: 0 | 1 | 2 | 3 | 4; message: string }
+
+/** Env vars that mark a coding agent's shell (one per agent in src/agents.ts). Set in one, `dashboard sign` refuses. */
+export const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'GEMINI_CLI', 'CURSOR_AGENT'] as const;
+const HASH = /^[0-9a-f]{64}$/;
+const DONE_ID = /^c[0-9a-z]{8}$/;
+const DONE_WHERE = /^[^\s:]+\.md:\d+$/;
+const DONE_KEPT = 200;
+
+/** undefined when the file is absent or is not a plain file. */
+const readFile = (root: string, rel: string) => { try { return readOpt(root, rel); } catch { return undefined; } };
+const inRepo = (root: string, file: string) => {
+  const abs = resolve(root, file);
+  return abs.startsWith(resolve(root) + sep) && existsSync(abs) && statSync(abs).isFile();
+};
+
+/**
+ * The user's Approve, through the plugin: `hash` must be the doc's current docHash, so the version the user read is the
+ * one signed. The hash goes into every session's baseline before the doc flips, so the stop check keeps it; a failed
+ * sign puts the baseline back.
+ */
+export function dashboardSign(root: string, path: string, hash: string, env: NodeJS.ProcessEnv = process.env): Result {
+  if (AGENT_MARKERS.some((k) => env[k])) return { code: 4, message: `refused: this shell is an agent's (${AGENT_MARKERS.join(', ')}); only the user's Approve signs` };
+  if (!HASH.test(hash)) return { code: 3, message: 'hash must be 64 lowercase hex characters' };
+  const given = signoffDoc(root, root, path);
+  // The real spelling: the stop check looks the baseline up by it, so a case-insensitive match must not key the baseline.
+  const doc = given === undefined ? undefined : signoffDocPaths(root).find((p) => p.toLowerCase() === given.toLowerCase());
+  const text = doc === undefined ? undefined : readFile(root, doc);
+  if (doc === undefined || text === undefined || docStatus(text) !== 'draft') return { code: 3, message: `${path} is not a draft sign-off doc` };
+  if (doc === `${FLOW_DIR}/UX.md` && loadConfig(root).stage === 'prototype') return { code: 3, message: 'UX.md is not signed in prototype' };
+  if (docHash(root, doc) !== hash) return { code: 2, message: `${doc} changed since the hash was read; reread it` };
+
+  // One lock for the whole sign: a turn's baseline (recordBaseline) cannot be taken between the write and the flip.
+  return withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    const before = brain.signoff_baseline;
+    const next = Object.fromEntries(Object.entries(before ?? {}).map(([sid, raw]) => [sid, { ...baselineMap(raw), [doc]: hash }]));
+    saveBrain(root, { ...brain, signoff_baseline: next });
+    const recorded = Object.values(loadBrain(root).signoff_baseline ?? {}).every((raw) => baselineMap(raw)[doc] === hash);
+    if (recorded && signDocs(root, detectLang(), [doc]).signed.length === 1) return { code: 0, message: `signed ${doc}` };
+    saveBrain(root, { ...loadBrain(root), signoff_baseline: before });
+    return { code: 1, message: `could not sign ${doc}; the baseline is back as it was` };
+  });
+}
+
+/** Records that the agent wrote the answer for plugin item `id` at `where`. The doc is not read or changed beyond its existence. */
+export function dashboardDone(root: string, id: string, where: string): Result {
+  const file = DONE_WHERE.test(where) ? where.slice(0, where.lastIndexOf(':')) : '';
+  if (!DONE_ID.test(id) || !file || !inRepo(root, file)) return { code: 1, message: `bad id or where: ${id} ${where}` };
+  withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    const list = Array.isArray(brain.dashboard_done) ? brain.dashboard_done : [];
+    saveBrain(root, { ...brain, dashboard_done: [...list, { id, where, at: new Date().toISOString() }].slice(-DONE_KEPT) });
+  });
+  return { code: 0, message: 'ok' };
 }

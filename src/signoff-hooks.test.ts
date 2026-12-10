@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { agents, promptOutput } from './agents.js';
+import { baselineMap, loadBrain, saveKeeping } from './brain.js';
+import { dashboardSign } from './dashboard.js';
 import { FLOW_DIR } from './flow.js';
 import { agentGuard, agentMenu, agentPre, agentPrompt, agentStop } from './hooks.js';
+import { docHash } from './signoff.js';
 
 process.env.CTO_NO_UPDATE_CHECK = '1';
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or write the user's real keys and prefs
@@ -591,4 +594,72 @@ test('stop: UX.md approved before the turn and changed by the shell (still appro
   assert.equal(out.code, 2);
   assert.ok(out.stderr.join('\n').includes(`back to draft: ${UX}.`), out.stderr.join('\n'));
   assert.equal(read(root, UX), 'Status: draft\n\n## 頁面地圖\n- `/y`\n');
+});
+
+const stopFor = (root: string, sessionId: string) => agentStop(agents.claude, { sessionId, cwd: root, lastMessage: 'ok', stopHookActive: false }, { root, lang: 'en' });
+const turnStart = async (root: string, sessionId: string) => {
+  const transcriptPath = join(root, 't.jsonl');
+  writeFileSync(transcriptPath, [human('hi')].join('\n') + '\n');
+  await agentPrompt({ transcriptPath, cwd: root, prompt: 'hi', sessionId }, { root, lang: 'en' }); // records the turn's baseline
+};
+
+test('sign then stop: a doc signed with `cto dashboard sign` stays approved, and its hash is in the baseline', async () => {
+  jev(0.95);
+  const root = repo();
+  await turnStart(root, 'D');
+  const hash = docHash(root, `${X}/CONCEPT.md`);
+  assert.equal(dashboardSign(root, `${X}/CONCEPT.md`, hash, {}).code, 0);
+  assert.equal(baselineMap(loadBrain(root).signoff_baseline?.D)[`${X}/CONCEPT.md`], hash,'the sign wrote the hash into the session baseline');
+  const out = await stopFor(root, 'D');
+  assert.equal(out.code, 0, out.stderr.join('\n'));
+  assert.match(read(root, `${X}/CONCEPT.md`), /Status: approved/);
+});
+
+test('sign race: a hook saves its stale brain after the sign wrote the baseline → the disk keeps the hash; stop does not revert', async () => {
+  jev(0.95);
+  const root = repo();
+  await turnStart(root, 'R');
+  const stale = loadBrain(root); // the hook read the brain before the sign
+  const hash = docHash(root, `${X}/CONCEPT.md`);
+  assert.equal(dashboardSign(root, `${X}/CONCEPT.md`, hash, {}).code, 0);
+  saveKeeping(root, stale);
+  assert.equal(baselineMap(loadBrain(root).signoff_baseline?.R)[`${X}/CONCEPT.md`], hash,'the stale save did not drop the sign');
+  const out = await stopFor(root, 'R');
+  assert.equal(out.code, 0, out.stderr.join('\n'));
+  assert.match(read(root, `${X}/CONCEPT.md`), /Status: approved/);
+});
+
+test('a stale save does not bring back an old baseline: a doc set back to draft and re-approved by a script mid-turn is reverted', async () => {
+  jev(0.95);
+  const root = repo();
+  const CONCEPT = `${X}/CONCEPT.md`;
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: approved\n\nwhy\n');
+  await turnStart(root, 'S');
+  const stale = loadBrain(root); // holds the approved hash
+  assert.ok(baselineMap(stale.signoff_baseline?.S)[CONCEPT], 'the first turn recorded the approved doc');
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: draft\n\nwhy\n'); // back to draft, same text: same docHash
+  await turnStart(root, 'S'); // the new baseline leaves it out
+  saveKeeping(root, stale);
+  assert.equal(CONCEPT in baselineMap(loadBrain(root).signoff_baseline?.S), false, 'the stale save did not put the old hash back');
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: approved\n\nwhy\n'); // a script approves it
+  const out = await stopFor(root, 'S');
+  assert.ok(out.stderr.join('\n').includes('back to draft'), out.stderr.join('\n'));
+  assert.match(read(root, CONCEPT), /Status: draft/);
+});
+
+test('sign race, draft then edit then re-sign:the new hash survives a stale save; stop does not revert', async () => {
+  jev(0.95);
+  const root = repo();
+  const CONCEPT = `${X}/CONCEPT.md`;
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: approved\n\nwhy, first version\n');
+  await turnStart(root, 'E'); // baseline: the first approved version
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: draft\n\nwhy, second version\n'); // the user sets it back to draft and edits
+  const stale = loadBrain(root);
+  const hash = docHash(root, CONCEPT);
+  assert.equal(dashboardSign(root, CONCEPT, hash, {}).code, 0);
+  saveKeeping(root, stale);
+  assert.equal(baselineMap(loadBrain(root).signoff_baseline?.E)[CONCEPT], hash, 'the re-sign hash is kept, not the first version');
+  const out = await stopFor(root, 'E');
+  assert.equal(out.code, 0, out.stderr.join('\n'));
+  assert.match(read(root, CONCEPT), /Status: approved/);
 });

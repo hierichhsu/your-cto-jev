@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { dashboardData, shotsDir } from './dashboard.js';
+import { loadBrain, saveKeeping } from './brain.js';
+import { AGENT_MARKERS, dashboardData, dashboardDone, dashboardSign, shotsDir } from './dashboard.js';
 import { docHash } from './signoff.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
@@ -328,4 +329,136 @@ test('the full --json output has the field names and value kinds of src/dashboar
     const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'src', 'dashboard.fixture.json'), 'utf8'));
     assert.deepEqual(shapeDiffs(fixture, actual), []);
   });
+});
+
+// ---------- cto dashboard sign / done ----------
+
+const CONCEPT_PATH = 'docs/cto_jev/features/orders/CONCEPT.md';
+const PRODUCT_PATH = 'docs/cto_jev/PRODUCT.md';
+const NO_AGENT: NodeJS.ProcessEnv = {}; // passed explicitly: the test runner may itself sit in an agent's shell
+const status = (root: string, p: string) => readFileSync(join(root, p), 'utf8').match(/^Status: (\w+)/m)![1];
+const brainOf = (root: string) => JSON.parse(readFileSync(join(root, '.cto-brain.json'), 'utf8'));
+
+/** richRepo with a brain whose sessions hold the given baselines (a legacy array entry is allowed). */
+function signRepo(sessions: Record<string, unknown> = { s1: {}, s2: {} }) {
+  const root = richRepo();
+  writeFileSync(join(root, '.cto-brain.json'), JSON.stringify({ signoff_baseline: sessions }));
+  return root;
+}
+
+test('sign: a draft CONCEPT with its current hash is approved, and every session baseline holds the hash (a legacy array entry is converted)', () => {
+  const root = signRepo({ s1: {}, old: [PRODUCT_PATH] });
+  const hash = docHash(root, CONCEPT_PATH);
+  assert.deepEqual(dashboardSign(root, CONCEPT_PATH, hash, NO_AGENT), { code: 0, message: `signed ${CONCEPT_PATH}` });
+  assert.equal(status(root, CONCEPT_PATH), 'approved');
+  assert.deepEqual(brainOf(root).signoff_baseline, { s1: { [CONCEPT_PATH]: hash }, old: { [PRODUCT_PATH]: '', [CONCEPT_PATH]: hash } });
+});
+
+test('sign: a path in another case signs the doc under its real spelling, so the stop check finds it', () => {
+  const root = signRepo();
+  const hash = docHash(root, CONCEPT_PATH);
+  assert.equal(dashboardSign(root, CONCEPT_PATH.toLowerCase(), hash, NO_AGENT).code, 0);
+  assert.equal(status(root, CONCEPT_PATH), 'approved');
+  assert.deepEqual(brainOf(root).signoff_baseline, { s1: { [CONCEPT_PATH]: hash }, s2: { [CONCEPT_PATH]: hash } });
+});
+
+test('sign: a hash that is not the doc\'s current docHash → exit 2, doc still draft, baseline untouched', () => {
+  const root = signRepo();
+  assert.equal(dashboardSign(root, CONCEPT_PATH, 'a'.repeat(64), NO_AGENT).code, 2);
+  assert.equal(status(root, CONCEPT_PATH), 'draft');
+  assert.deepEqual(brainOf(root).signoff_baseline, { s1: {}, s2: {} });
+});
+
+test('sign: a malformed hash (short, uppercase) → exit 3 and nothing changes', () => {
+  const root = signRepo();
+  const hash = docHash(root, CONCEPT_PATH);
+  for (const bad of ['x', hash.slice(0, 63), hash.toUpperCase()]) {
+    assert.equal(dashboardSign(root, CONCEPT_PATH, bad, NO_AGENT).code, 3, bad);
+  }
+  assert.equal(status(root, CONCEPT_PATH), 'draft');
+  assert.deepEqual(brainOf(root).signoff_baseline, { s1: {}, s2: {} });
+});
+
+test('sign: approved doc, SPEC.md, a missing path → exit 3, nothing changes', () => {
+  const root = signRepo();
+  writeFileSync(join(root, PRODUCT_PATH), 'Status: approved\n');
+  const hash = docHash(root, 'docs/cto_jev/features/orders/SPEC.md');
+  assert.equal(dashboardSign(root, PRODUCT_PATH, docHash(root, PRODUCT_PATH), NO_AGENT).code, 3, 'already approved');
+  assert.equal(dashboardSign(root, 'docs/cto_jev/features/orders/SPEC.md', hash, NO_AGENT).code, 3, 'SPEC.md is not a sign-off doc');
+  assert.equal(dashboardSign(root, 'docs/cto_jev/features/nope/CONCEPT.md', 'a'.repeat(64), NO_AGENT).code, 3, 'missing');
+  assert.equal(status(root, PRODUCT_PATH), 'approved');
+  assert.deepEqual(brainOf(root).signoff_baseline, { s1: {}, s2: {} });
+});
+
+test('sign: prototype refuses UX.md with exit 3; build signs it', () => {
+  const root = signRepo();
+  const hash = docHash(root, 'docs/cto_jev/UX.md');
+  writeFileSync(join(root, '.cto.json'), '{"stage":"prototype"}');
+  assert.equal(dashboardSign(root, 'docs/cto_jev/UX.md', hash, NO_AGENT).code, 3);
+  assert.equal(status(root, 'docs/cto_jev/UX.md'), 'draft');
+  writeFileSync(join(root, '.cto.json'), '{"stage":"build"}');
+  assert.equal(dashboardSign(root, 'docs/cto_jev/UX.md', hash, NO_AGENT).code, 0);
+  assert.equal(status(root, 'docs/cto_jev/UX.md'), 'approved');
+});
+
+test('sign: in an agent shell (any marker in the env) → exit 4, doc still draft, baseline untouched', () => {
+  const root = signRepo();
+  const hash = docHash(root, CONCEPT_PATH);
+  for (const k of AGENT_MARKERS) {
+    assert.equal(dashboardSign(root, CONCEPT_PATH, hash, { [k]: '1' }).code, 4, k);
+  }
+  assert.equal(status(root, CONCEPT_PATH), 'draft');
+  assert.deepEqual(brainOf(root).signoff_baseline, { s1: {}, s2: {} });
+});
+
+test('sign: a failed signDocs (the file is read-only) → exit 1, doc unchanged, every baseline back as it was', () => {
+  const root = signRepo({ s1: {}, old: [PRODUCT_PATH] });
+  const hash = docHash(root, CONCEPT_PATH);
+  chmodSync(join(root, CONCEPT_PATH), 0o444);
+  try {
+    assert.equal(dashboardSign(root, CONCEPT_PATH, hash, NO_AGENT).code, 1);
+  } finally {
+    chmodSync(join(root, CONCEPT_PATH), 0o644);
+  }
+  assert.equal(status(root, CONCEPT_PATH), 'draft');
+  assert.deepEqual(brainOf(root).signoff_baseline, { s1: {}, old: [PRODUCT_PATH] });
+});
+
+test('done: a valid id and file:line are recorded, and handled shows them', () => {
+  const root = richRepo();
+  assert.deepEqual(dashboardDone(root, 'c9z8y7x6w', 'docs/cto_jev/features/orders/SPEC.md:20'), { code: 0, message: 'ok' });
+  const last = dashboardData(root).handled!.at(-1)!;
+  assert.equal(last.id, 'c9z8y7x6w');
+  assert.equal(last.where, 'docs/cto_jev/features/orders/SPEC.md:20');
+});
+
+test('done: a bad id, or a where that is not a repo .md file:line, → exit 1 and nothing recorded', () => {
+  const root = richRepo();
+  const before = brainOf(root).dashboard_done.length;
+  for (const id of ['x;rm', 'c1a2b3c4', 'C1A2B3C4D']) {
+    assert.equal(dashboardDone(root, id, 'docs/cto_jev/features/orders/SPEC.md:14').code, 1, id);
+  }
+  for (const where of ['../../etc/passwd:1', 'a.ts:3', 'docs/cto_jev/features/orders/NOPE.md:1', '../outside.md:1', 'docs/cto_jev/features/orders/SPEC.md']) {
+    assert.equal(dashboardDone(root, 'c1a2b3c4d', where).code, 1, where);
+  }
+  assert.equal(brainOf(root).dashboard_done.length, before);
+});
+
+test('done: the 201st entry drops the oldest; 200 are kept', () => {
+  const root = richRepo();
+  const full = Array.from({ length: 200 }, (_, i) => ({ id: `c${String(i).padStart(8, '0')}`, where: 'docs/cto_jev/features/orders/SPEC.md:14', at: '2026-12-09T00:00:00.000Z' }));
+  writeFileSync(join(root, '.cto-brain.json'), JSON.stringify({ dashboard_done: full }));
+  assert.equal(dashboardDone(root, 'c12345678', 'docs/cto_jev/features/orders/SPEC.md:14').code, 0);
+  const list = brainOf(root).dashboard_done;
+  assert.equal(list.length, 200);
+  assert.equal(list[0].id, 'c00000001');
+  assert.equal(list.at(-1).id, 'c12345678');
+});
+
+test('saveKeeping from a stale copy keeps the disk dashboard_done that was recorded after the copy was read', () => {
+  const root = richRepo();
+  const stale = loadBrain(root);
+  assert.equal(dashboardDone(root, 'c9z8y7x6w', 'docs/cto_jev/features/orders/SPEC.md:20').code, 0);
+  saveKeeping(root, stale);
+  assert.deepEqual(brainOf(root).dashboard_done.map((d: { id: string }) => d.id), ['c1a2b3c4d', 'c9z8y7x6w']);
 });

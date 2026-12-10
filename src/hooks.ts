@@ -13,7 +13,7 @@ import { shellRemoves, shellWrites } from './shellwrites.js';
 import { isCodeFile as isCountedCode } from './tests.js';
 import { afterEdit, docHash, docName, guardVerdict, powershellHitsSignoffDoc, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffDocPaths, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
-import { DECISIONS_KEPT, DECISION_STATE_CHARS, claimTurnWarning, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
+import { DECISIONS_KEPT, DECISION_STATE_CHARS, baselineMap, claimTurnWarning, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, updateBaseline, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
 import { chunkDiff, filterDiff, pool, splitFiles } from './diff.js';
 import { personaDict, t, type Lang } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
@@ -1344,10 +1344,9 @@ export function longTurn(root: string, brain: Brain, input: PreInput, cfg: CtoCo
 /** What the user has signed off as this turn starts; the stop check reverts anything approved beyond it. */
 function recordBaseline(input: PromptInput, { root }: Env) {
   if (!input.sessionId || !existsSync(join(root, FLOW_DIR))) return;
-  const brain = loadBrain(root);
-  const kept = Object.entries(brain.signoff_baseline ?? {}).filter(([k]) => k !== input.sessionId).slice(-20);
-  brain.signoff_baseline = Object.fromEntries([...kept, [input.sessionId, Object.fromEntries(approvedDocs(root).map((f) => [f, docHash(root, f)]))]]);
-  saveKeeping(root, brain);
+  // Read inside the lock: `cto dashboard sign` holds it from its baseline write to the doc's flip.
+  updateBaseline(root, (b) => Object.fromEntries([...Object.entries(b).filter(([k]) => k !== input.sessionId).slice(-20),
+    [input.sessionId!, Object.fromEntries(approvedDocs(root).map((f) => [f, docHash(root, f)]))]]));
 }
 
 const approvedDocs = (root: string) => signoffDocPaths(root).filter((f) => docStatus(readOr(join(root, f))) === 'approved');
@@ -1488,14 +1487,13 @@ export function agentMenu(input: MenuInput, { root, lang }: Env): HookOutput {
   if (!files.size) return SILENT;
   const { signed, out } = signDocs(root, lang, [...files], 'PostToolUse');
   // Only these join the turn's baseline; anything else approved this turn is still reverted at stop.
-  const brain = loadBrain(root);
-  const raw = input.sessionId ? brain.signoff_baseline?.[input.sessionId] : undefined;
-  if (raw && signed.length) {
-    const base: Record<string, string> = Array.isArray(raw) ? Object.fromEntries(raw.map((f) => [f, ''])) : { ...raw };
+  const sid = input.sessionId;
+  if (sid && signed.length) updateBaseline(root, (b) => {
+    if (!b[sid]) return b;
+    const base = baselineMap(b[sid]);
     for (const f of signed) base[f] = docHash(root, f);
-    brain.signoff_baseline![input.sessionId!] = base;
-    saveKeeping(root, brain);
-  }
+    return { ...b, [sid]: base };
+  });
   return out;
 }
 

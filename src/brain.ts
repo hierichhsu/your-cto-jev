@@ -51,6 +51,8 @@ export interface Brain {
    * brain holds a plain list of paths: no hashes, so only the first rule applies.
    */
   signoff_baseline?: Record<string, Record<string, string> | string[]>;
+  /** `cto dashboard done` records: the agent reported it wrote the answer at `where` (a `file:line`). Newest 200 kept. */
+  dashboard_done?: { id: string; where: string; at: string }[];
   decisions?: Decision[];
   /** Per session: when the user's last message arrived, and whether this turn was already told it runs long. */
   turn_start?: Record<string, { at: number; warned?: boolean }>;
@@ -334,9 +336,24 @@ function takeOver(lock: string, afterRename?: (aside: string) => void): void {
   try { unlinkSync(aside); } catch { /* gone */ }
 }
 
+/** A baseline entry as a map; the pre-0.12 list of paths has no hashes, so each path maps to ''. */
+export const baselineMap = (raw: Record<string, string> | string[] | undefined): Record<string, string> =>
+  Array.isArray(raw) ? Object.fromEntries(raw.map((f) => [f, ''])) : { ...raw };
+
 /**
- * Saves a brain read before a long wait (a Jev call): the fields other hooks write while it waits (reviews, review_start)
- * come from a fresh read, under the brain lock, so a record another hook wrote in the meantime is kept.
+ * Changes signoff_baseline on a fresh read under the brain lock. The only way it is written: saveKeeping keeps the disk's
+ * copy, so a hook holding an older brain cannot undo a sign or a newer baseline.
+ */
+export function updateBaseline(root: string, change: (b: NonNullable<Brain['signoff_baseline']>) => Brain['signoff_baseline']): void {
+  withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    saveBrain(root, { ...brain, signoff_baseline: change({ ...brain.signoff_baseline }) });
+  });
+}
+
+/**
+ * Saves a brain read before a long wait (a Jev call): the fields other hooks write while it waits (reviews, review_start,
+ * signoff_baseline) come from a fresh read, under the brain lock, so a record another hook wrote in the meantime is kept.
  * shortcut: the other fields are still this hook's snapshot; a counter another hook bumps in the same window is lost.
  */
 export function saveKeeping(root: string, brain: Brain): void {
@@ -349,7 +366,7 @@ export function saveKeeping(root: string, brain: Brain): void {
     }
     // Written only when a copy has turn_start: a brain that never had one must not gain `turn_start: {}`.
     const kept = brain.turn_start || fresh.turn_start ? { turn_start } : {};
-    saveBrain(root, { ...brain, ...kept, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
+    saveBrain(root, { ...brain, ...kept, signoff_baseline: fresh.signoff_baseline, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings, dashboard_done: fresh.dashboard_done });
   });
 }
 
