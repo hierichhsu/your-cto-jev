@@ -305,6 +305,31 @@ if (args[0] === '--hook' && args[1]) {
   const r = await doctor(process.cwd(), lang);
   console.log(r.lines.join('\n'));
   process.exitCode = r.code;
+} else if (args[0] === 'dashboard') {
+  // sign and done return a message and an exit code; the code is what the plugin reads.
+  const { dashboardData, dashboardDone, dashboardSign } = await import('./dashboard.js');
+  const sub = args[1];
+  // Outside a repo the cwd stands in as root: sign checks the agent shell first, and both refuse what is not in the repo.
+  const root = gitRoot(process.cwd()) ?? process.cwd();
+  if (sub === '--json') {
+    console.log(JSON.stringify(dashboardData(process.cwd(), { pending: args.includes('--pending') })));
+  } else if ((sub === 'sign' || sub === 'done') && args.length === 4) {
+    const r = sub === 'sign' ? dashboardSign(root, args[2], args[3]) : dashboardDone(root, args[2], args[3]);
+    (r.code ? process.stderr : process.stdout).write(r.message + '\n');
+    process.exitCode = r.code;
+  } else {
+    process.stderr.write('usage: cto dashboard --json [--pending] | cto dashboard sign <path> <hash> | cto dashboard done <id> <where>\n');
+    process.exitCode = 1;
+  }
+} else if (args[0] === 'shots-dir') {
+  const root = gitRoot(process.cwd());
+  if (!root) {
+    process.stderr.write(t(lang, 'setup_not_git') + '\n');
+    process.exitCode = 1;
+  } else {
+    const { shotsDir } = await import('./dashboard.js');
+    console.log(shotsDir(root));
+  }
 } else if (args[0] === '--version' || args[0] === '-v') {
   console.log(currentVersion());
 } else {

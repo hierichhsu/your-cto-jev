@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -19,6 +19,7 @@ const claudePost = (i: any, e: any) => agentPost(agents.claude.parsePost(i), e);
 import { detectLang, t } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
 import { setSprintGoal, setup, wiredAgents } from './setup.js';
+import { AGENT_MARKERS } from './dashboard.js';
 
 const loadBrainCd = (b: any) => b.provider_cooldown.cloudflare;
 // a developer's global core.hooksPath or commit.gpgsign must not reach the temp repos; child git inherits process.env
@@ -1709,4 +1710,57 @@ test('flow: TASKS.md parses ids, nesting, after/files tags and acceptance; ready
   assert.equal(all.length, 1, 'a feature without TASKS.md is just empty; untracked files count');
   assert.equal(all[0].feature, 'a');
   assert.equal(all[0].file, `${FLOW_DIR}/features/a/TASKS.md`);
+});
+
+// The CLI runs from the built dist folder, as setup.test.ts does. The runner is itself a Claude Code shell, so the
+// agent markers are stripped from the child env unless a test sets one on purpose.
+const cliBin = join(import.meta.dirname, 'index.js');
+const cliRun = (cwd: string, args: string[], extra: NodeJS.ProcessEnv = {}) => {
+  const env = { ...process.env };
+  for (const k of AGENT_MARKERS) delete env[k];
+  return spawnSync(process.execPath, [cliBin, ...args], { cwd, encoding: 'utf8', env: { ...env, ...extra } });
+};
+const cliJson = (r: ReturnType<typeof cliRun>) => {
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+const gitOnly = () => { const d = tmp(); execFileSync('git', ['init', '-q'], { cwd: d }); return d; };
+const flowOnly = () => { const d = gitOnly(); mkdirSync(join(d, FLOW_DIR), { recursive: true }); return d; };
+
+test('cto shots-dir prints a folder under the temp dir', () => {
+  const r = cliRun(gitOnly(), ['shots-dir']);
+  assert.equal(r.status, 0, r.stderr);
+  const dir = r.stdout.trim();
+  assert.ok(dir.startsWith(join(tmpdir(), 'cto-shots')), dir);
+  assert.match(dir, /[0-9a-f]{12}$/);
+});
+
+test('cto dashboard --json: a repo without docs/cto_jev prints schema 1; outside a git repo root is null and exit 0', () => {
+  const j = cliJson(cliRun(gitOnly(), ['dashboard', '--json']));
+  assert.equal(j.schema, 1);
+  assert.equal(j.flow, false);
+  const outside = cliJson(cliRun(tmp(), ['dashboard', '--json']));
+  assert.equal(outside.root, null);
+  assert.equal(outside.flow, false);
+});
+
+test('cto dashboard --json --pending adds pending and skips the full read; the full output has components', () => {
+  const repo = flowOnly();
+  const pending = cliJson(cliRun(repo, ['dashboard', '--json', '--pending']));
+  assert.ok('pending' in pending && !('components' in pending), 'pending mode scans no imports and no screenshots');
+  const full = cliJson(cliRun(repo, ['dashboard', '--json']));
+  assert.ok('pending' in full && 'components' in full);
+});
+
+test('cto dashboard sign: a bad hash exits 3, and CLAUDECODE=1 in the env exits 4', () => {
+  const repo = flowOnly();
+  const bad = cliRun(repo, ['dashboard', 'sign', `${FLOW_DIR}/PRODUCT.md`, 'not-a-hash']);
+  assert.equal(bad.status, 3, bad.stderr);
+  const agent = cliRun(repo, ['dashboard', 'sign', `${FLOW_DIR}/PRODUCT.md`, 'a'.repeat(64)], { CLAUDECODE: '1' });
+  assert.equal(agent.status, 4, agent.stderr);
+});
+
+test('cto dashboard done with a bad id exits 1', () => {
+  const r = cliRun(flowOnly(), ['dashboard', 'done', 'bad', `${FLOW_DIR}/PRODUCT.md:1`]);
+  assert.equal(r.status, 1, r.stderr);
 });
