@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
+import { freshErrors, gitPath, loadBrain, loadConfig, type Brain } from './brain.js';
 import { componentUsage, componentsOf, specComponents } from './components.js';
 import { FEATURE_FILES, FLOW_DIR, docStatus, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
@@ -18,7 +18,7 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f
 export const displayWidth = (s: string) => [...s].reduce((w, ch) => w + (WIDE.test(ch) ? 2 : 1), 0);
 
 const git = (cwd: string, ...args: string[]) => {
-  try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+  try { return execFileSync(gitPath(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 };
 
 /** The command that verifies this repo, from .cto.json or the project files. Empty when unknown. */
@@ -174,7 +174,7 @@ export function issueTotal(issues: string[]): number {
 const TESTS_FILES_MAX = 3000; // more test and code files than this: count files, do not read them
 
 const trackedFiles = (root: string): string[] => {
-  try { return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return []; }
+  try { return execFileSync(gitPath(), ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return []; }
 };
 
 /** `\n` count, plus one when the last line has no `\n`; an empty file is 0. A tracked file gone from the working tree is 0. */

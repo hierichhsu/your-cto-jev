@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { detectTestCommand } from './brief.js';
 import { evaluate, type EvalCtx } from './api.js';
-import { loadBrain, loadConfig, saveKeeping } from './brain.js';
+import { gitPath, loadBrain, loadConfig, saveKeeping } from './brain.js';
 import { estimateTokens } from './diff.js';
 import { FLOW_DIR, featureIndex, listFeatures, loadTasks, renderIndex, type Task } from './flow.js';
 import { t, type Lang } from './i18n.js';
@@ -27,7 +27,7 @@ export interface DocCandidate { file: string; verdict: DocVerdict; reason: strin
 
 /** Output of a git command; undefined when git failed (no git, not a repo). '' means it ran and printed nothing. */
 const gitOut = (cwd: string, ...args: string[]) => {
-  try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return undefined; }
+  try { return execFileSync(gitPath(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return undefined; }
 };
 const git = (cwd: string, ...args: string[]) => gitOut(cwd, ...args) ?? '';
 

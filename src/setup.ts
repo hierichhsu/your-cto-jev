@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { PHASES, agentNames, agents, hookCommand, promptOutput, type AgentName, type HookOutput } from './agents.js';
 import { t, type Lang } from './i18n.js';
-import { loadConfig, modelsPrefs, type ModelsPrefs } from './brain.js';
+import { gitPath, loadConfig, modelsPrefs, type ModelsPrefs } from './brain.js';
 import { MODEL_KEYS, MSG, advisorOf, agentsDir, applyModels, clearScope, driftCheck, fableReminder, isOurs, targetPath, userSettingsPath, writeJsonIfUnchanged, type DriftResult, type ModelsOpts } from './models.js';
 import { AGENT_FILES, FLOW_COMMAND_PATH, FLOW_SKILL_PATH, SKILL_MARK, guidancePaths, syncFlowSkill, syncGuidance } from './skill.js';
 import { findConflicts } from './conflicts.js';
@@ -116,7 +116,7 @@ export function hasEarlyExit(content: string): boolean {
   return false;
 }
 
-const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+const git = (cwd: string, ...args: string[]) => execFileSync(gitPath(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
 // The scratch repo's answer depends only on the user's lines, so each distinct text is asked once per process.
 const ignoreAnswers = new Map<string, string>();
@@ -584,7 +584,7 @@ export function ignoredByGit(root: string, paths: string[]): string[] {
   if (!paths.length) return [];
   // One git call for all paths: -z keeps odd names unquoted. Exit 1 means none is ignored.
   let out: string;
-  try { out = execFileSync('git', ['check-ignore', '-z', '--stdin'], { cwd: root, input: paths.join('\0'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }); } catch (e) {
+  try { out = execFileSync(gitPath(), ['check-ignore', '-z', '--stdin'], { cwd: root, input: paths.join('\0'), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }); } catch (e) {
     if ((e as { status?: number }).status === 1) return [];
     // git aborts the whole batch on one path it refuses (beyond a symlink, inside a submodule): ask per path so only that one is lost.
     return paths.length > 1 ? paths.filter((p) => ignoredByGit(root, [p]).length > 0) : [];

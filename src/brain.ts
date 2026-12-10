@@ -1,7 +1,30 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { Signal, TurnAction } from './types.js';
+
+// Lives here because brain.ts imports no src module at runtime, so every git caller can import it without a cycle.
+// Keyed on PATH: one lookup per process, and a changed PATH (a test that empties it) gets a fresh lookup.
+let gitBin: { path: string | undefined; bin: string } | undefined;
+/**
+ * Absolute path of git from PATH only (`where $PATH:` skips the current folder), so a git.exe planted in a repo root or
+ * the home folder never wins.
+ */
+export function gitPath(): string {
+  if (gitBin && gitBin.path === process.env.PATH) return gitBin.bin;
+  // Not found: on Windows a bare 'git' would be looked up in the repo folder first, so name a file that cannot exist there
+  // (System32 is not user-writable); git calls then fail as they do with no git installed.
+  let bin = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cto-no-git.exe') : 'git';
+  const [file, args]: [string, string[]] = process.platform === 'win32' ? [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), ['$PATH:git.exe']] : ['/bin/sh', ['-c', 'command -v git']];
+  try {
+    const out = execFileSync(file, args, { cwd: homedir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const hit = out.split(/\r?\n/).map((l) => l.trim()).find((l) => isAbsolute(l) && (process.platform !== 'win32' || /git\.exe$/i.test(l)));
+    if (hit) bin = hit;
+  } catch { /* no git on PATH: the fallback above */ }
+  gitBin = { path: process.env.PATH, bin };
+  return bin;
+}
 
 export interface CtoConfig {
   sprint_goal: string;

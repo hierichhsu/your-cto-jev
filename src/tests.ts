@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { evaluate, type EvalCtx } from './api.js';
-import { loadBrain, loadConfig, saveKeeping, type CtoConfig } from './brain.js';
+import { gitPath, loadBrain, loadConfig, saveKeeping, type CtoConfig } from './brain.js';
 import { detectTestCommand } from './brief.js';
 import { estimateTokens } from './diff.js';
 import { FLOW_DIR, loadTasks } from './flow.js';
@@ -75,7 +75,7 @@ export function isPlanned(path: string, plans: Plan[]): boolean {
 /** Git-tracked test files that no SPEC's `## Tests` plans. Rules only: no Jev call. */
 export function unplannedTests(root: string): string[] {
   let files: string[] = [];
-  try { files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0'); } catch { return []; }
+  try { files = execFileSync(gitPath(), ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0'); } catch { return []; }
   const plans = readPlans(root);
   return files.filter((f) => isTestFile(f) && !f.split('/').includes('node_modules') && !isPlanned(f, plans));
 }
@@ -100,7 +100,7 @@ const read = (root: string, f: string) => { try { return readFileSync(join(root,
 /** Tracked test files, each with the feature whose slug is one of its folder names (none when no folder matches). */
 export function testFiles(root: string): { file: string; feature?: string }[] {
   let files: string[] = [];
-  try { files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0'); } catch { return []; }
+  try { files = execFileSync(gitPath(), ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0'); } catch { return []; }
   const dir = join(root, FLOW_DIR, 'features');
   const features = new Set(existsSync(dir) ? readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name) : []);
   return files.filter((f) => TEST_FILE.test(f) && !f.split('/').includes('node_modules'))
@@ -196,13 +196,13 @@ function renderUnplanned(files: string[], lang: Lang): string[] {
 
 /** stdout split on NUL (`-z`), or undefined when git fails: an error and an empty answer must not look the same. */
 const gitZ = (root: string, args: string[]): string[] | undefined => {
-  try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return undefined; }
+  try { return execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return undefined; }
 };
 
 /** The last release: the newest v* tag (the same lookup as the flow metrics), else the merge-base with the first protected branch (or main). Undefined when neither exists. */
 function releaseBase(root: string, cfg: CtoConfig): string | undefined {
   const git = (args: string[]) => {
-    try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined; } catch { return undefined; }
+    try { return execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined; } catch { return undefined; }
   };
   return lastReleaseTag(root) ?? git(['merge-base', 'HEAD', cfg.protected_branches[0] ?? 'main']);
 }

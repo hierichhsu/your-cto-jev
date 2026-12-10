@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { splitFiles } from './diff.js';
 import { DESIGN_DOCS } from './components.js';
 import { danglingAfter, docStatus, duplicateIds, featureIndex, FLOW_DIR, indexStale, loadTasks } from './flow.js';
+import { gitPath } from './brain.js';
 import type { CtoConfig } from './brain.js';
 import { isPlanned, isTestFile, readPlans } from './tests.js';
 
@@ -20,7 +21,7 @@ const LOCKS = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', '
 const DEP_LINE = /^[+-]\s*"[^"]+":\s*"(?:[\d~^>=<*][^"]*|latest|(?:workspace|npm|file|link):[^"]*)"\s*,?$/m;
 
 const git = (cwd: string, ...args: string[]) => {
-  try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+  try { return execFileSync(gitPath(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 };
 
 export const currentBranch = (root: string) => git(root, 'rev-parse', '--abbrev-ref', 'HEAD');
@@ -198,7 +199,7 @@ export function localPushChecks(stdin: string, cfg: CtoConfig, root: string): Lo
     if (!branch || !cfg.protected_branches.includes(branch) || !remoteSha || /^0+$/.test(remoteSha)) continue;
     if (/^0+$/.test(localSha)) { out.push({ kind: 'protected_branch', block: true, detail: `${branch} (delete)` }); continue; }
     try {
-      execFileSync('git', ['merge-base', '--is-ancestor', remoteSha, localSha], { cwd: root, stdio: 'ignore' });
+      execFileSync(gitPath(), ['merge-base', '--is-ancestor', remoteSha, localSha], { cwd: root, stdio: 'ignore' });
     } catch {
       out.push({ kind: 'protected_branch', block: true, detail: `${branch} (force push)` });
     }

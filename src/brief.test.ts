@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
-import { loadConfig } from './brain.js';
+import { gitPath, loadConfig } from './brain.js';
 import { brief, displayWidth, flowIssues, lineCount } from './brief.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
@@ -25,6 +25,35 @@ const repo = (files: Record<string, string>) => {
   git('commit', '-qm', 'init');
   return root;
 };
+
+test('gitPath is an absolute git outside the repo, and a git planted at the repo root is never the one used', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-gitpath-'));
+  const marker = join(root, 'planted-ran'); // a planted git that runs leaves this behind
+  writeFileSync(join(root, 'git.exe'), 'planted: not a program');
+  writeFileSync(join(root, 'git'), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`);
+  const resolved = gitPath();
+  assert.equal(isAbsolute(resolved), true, resolved);
+  assert.equal(resolved.toLowerCase().startsWith(root.toLowerCase()), false, resolved);
+  assert.notEqual(resolved, join(root, 'git.exe'));
+  assert.notEqual(resolved, join(root, 'git'));
+  assert.equal(gitPath(), resolved); // resolved once per process
+  execFileSync(resolved, ['--version'], { cwd: root, stdio: 'ignore' });
+  assert.equal(existsSync(marker), false);
+});
+
+test('gitPath with no git on PATH (Windows): not a bare git, which Windows would look up in the repo folder first', { skip: process.platform !== 'win32' }, () => {
+  const saved = process.env.PATH;
+  process.env.PATH = mkdtempSync(join(tmpdir(), 'cto-nogit-'));
+  try {
+    const bin = gitPath();
+    assert.notEqual(bin, 'git');
+    assert.equal(isAbsolute(bin), true, bin);
+    assert.equal(existsSync(bin), false, 'it names no file, so git calls fail as with no git installed');
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.match(gitPath(), /git\.exe$/i, 'the real PATH resolves again');
+});
 
 test('brief shows the flow: ready in order, run-together set, overlap note, blocked with missing ids, sign-offs, unknown fields', () => {
   const F = 'docs/cto_jev/features';

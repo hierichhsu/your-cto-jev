@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { DEFAULT_MODELS, loadConfig, loadPrefs, modelsPrefs, savePrefs, type ModelsPrefs } from './brain.js';
+import { DEFAULT_MODELS, gitPath, loadConfig, loadPrefs, modelsPrefs, savePrefs, type ModelsPrefs } from './brain.js';
 import { appendBlock, isObj, missingIgnores, readSettings, refreshClaudeHooks, wiredAgents } from './setup.js';
 import { AGENT_FILES, FLOW_COMMAND_PATH, FLOW_SKILL_PATH, SKILL_MARK, SKILL_PATH, fileVersion, syncFlowSkill, syncGuidance, tooNew } from './skill.js';
 import { currentVersion } from './update.js';
@@ -279,7 +279,7 @@ function cleanProjectAgents(root: string, home: string, autoFix: boolean, show: 
 /** Git's answer for `file`: 'no' only for "not tracked" (exit 1) and "not a git repository"; a failed check (git missing,
  * dubious ownership) is 'unknown', and callers keep such a file, so cto never deletes a file it could not check. */
 export function trackState(root: string, file: string): 'yes' | 'no' | 'unknown' {
-  try { execFileSync('git', ['ls-files', '--error-unmatch', '--', relative(root, file)], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } }); return 'yes'; } // C locale: the message below is matched in English
+  try { execFileSync(gitPath(), ['ls-files', '--error-unmatch', '--', relative(root, file)], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } }); return 'yes'; } // C locale: the message below is matched in English
   catch (e: any) { return e?.status === 1 || (e?.status === 128 && /not a git repository/i.test(String(e?.stderr ?? ''))) ? 'no' : 'unknown'; }
 }
 export const isTracked = (root: string, file: string): boolean => trackState(root, file) !== 'no';

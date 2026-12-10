@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { baselineMap, loadBrain, loadConfig, saveBrain, withBrainLock } from './brain.js';
+import { baselineMap, gitPath, loadBrain, loadConfig, saveBrain, withBrainLock } from './brain.js';
 import { flowIssues, pagesUnder } from './brief.js';
 import { componentUsage, designDocPath, type ComponentUse } from './components.js';
 import { docStatus, featureIndex, FLOW_DIR, loadTasks, openTasks, type FeatureRow, type Task } from './flow.js';
@@ -56,7 +56,7 @@ export const shotsDir = (root: string) =>
   join(tmpdir(), 'cto-shots', createHash('sha256').update(realpathSync.native(root)).digest('hex').slice(0, 12));
 
 function gitInfo(cwd: string): { root: string; branch: string | null } | undefined {
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const git = (...args: string[]) => execFileSync(gitPath(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   try { return { root: git('rev-parse', '--show-toplevel'), branch: git('branch', '--show-current') || null }; }
   catch { return undefined; }
 }

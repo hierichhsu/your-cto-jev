@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Brain } from './brain.js';
+import { gitPath, type Brain } from './brain.js';
 import { FLOW_DIR } from './flow.js';
 
 // Flow metrics: per-review averages from docs/cto_jev/features/*/REVIEW.md, for this release and the one before it.
@@ -24,7 +24,7 @@ const DAY = 86_400_000;
 const MIN_COMPARABLE = 3;
 
 const git = (root: string, args: string[]): string =>
-  execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
 // undefined when no v* tag is reachable from rev. A repo where git itself fails throws in periods() first.
 const describeTag = (root: string, rev: string[] = []): string | undefined => {

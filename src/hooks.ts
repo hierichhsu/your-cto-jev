@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileS
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { hooksDir, wiredAgents } from './setup.js';
+import { gitPath } from './brain.js';
 import { FLOW_DIR, docStatus, featureIndex, listFeatures, parseTasks, setStatus } from './flow.js';
 import { styleText } from 'node:util';
 import { checkUpdate, currentVersion } from './update.js';
@@ -299,7 +300,7 @@ function approvalNotes(chunk: string, approved: { line: string; paths: string[] 
 // Pinned diff format: user config (noprefix, color.diff=always, external diff, textconv) would break parsing and masking.
 export const DIFF_ARGS = ['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
 export const stagedDiff = (cwd: string) =>
-  execFileSync('git', DIFF_ARGS, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  execFileSync(gitPath(), DIFF_ARGS, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 
 /** Uncommitted changes (staged and not) to tracked markdown files, for checklist ticks. Empty outside git or before the first commit. */
 /** How long a recorded turn base stays valid: longer than any one agent turn, shorter than a gap between sessions. */
@@ -307,13 +308,13 @@ export const TURN_BASE_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** `commit` still exists and is an ancestor of HEAD (not amended or rebased away). */
 function isAncestor(cwd: string, commit: string): boolean {
-  try { execFileSync('git', ['merge-base', '--is-ancestor', commit, 'HEAD'], { cwd, stdio: 'ignore' }); return true; } catch { return false; }
+  try { execFileSync(gitPath(), ['merge-base', '--is-ancestor', commit, 'HEAD'], { cwd, stdio: 'ignore' }); return true; } catch { return false; }
 }
 
 /** Markdown changes from `base` (default HEAD) to the working tree: committed since `base` and uncommitted alike. */
 export function planDiff(cwd: string, base = 'HEAD'): string {
   try {
-    return execFileSync('git', ['diff', base, ...DIFF_ARGS.slice(2), '--', '*.md', '*.mdx'],
+    return execFileSync(gitPath(), ['diff', base, ...DIFF_ARGS.slice(2), '--', '*.md', '*.mdx'],
       { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { return ''; }
 }
@@ -410,7 +411,7 @@ const REVIEW_MD_CHARS = 4000;
 
 // Every path here is relative to root (ls-files runs there; diff uses --relative), so a root below the git top still matches.
 const git = (root: string, args: string[], input?: string) =>
-  execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
+  execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
 const gitList = (root: string, args: string[]) => git(root, args).split('\0').filter(Boolean);
 const LINK = /^1[26]0000$/; // symlink (120000) or submodule (160000): no file bytes to compare, on either side of the hash
 
@@ -1066,7 +1067,7 @@ const skipEnv = (command: string) => blankQuoted(noMessages(command)).split(/&&|
   (GIT_CONFIG_ENV.test(s) || (GIT_REDIRECT_ENV.test(s) && /\bgit\b[^;&|\n]*\bcommit\b/.test(s)) || /\bHUSKY\s*=\s*["']?0\b/i.test(s)) && !/\bgit\s+config\s+(?:(?:--get\S*|--list|-l)(?=\s|$)|core\.hookspath\s*$)/i.test(s));
 /** git's alias value for a name, or '' (an alias such as `git ci` can be commit). */
 function gitAlias(root: string, name: string): string {
-  try { return execFileSync('git', ['config', '--get', `alias.${name}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+  try { return execFileSync(gitPath(), ['config', '--get', `alias.${name}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 }
 const BUILTIN = new Set(('add am apply archive bisect blame branch bundle cat-file checkout cherry cherry-pick clean clone commit config describe diff ' +
   'fetch for-each-ref format-patch gc grep hash-object help init log ls-files ls-remote ls-tree maintenance merge mv notes pull push range-diff ' +
@@ -1254,7 +1255,7 @@ export async function agentPre(agent: Agent, input: PreInput, { root, lang, now 
   // A turn interrupted without a stop event leaves its base behind; one older than TURN_BASE_TTL_MS belongs to it.
   if (/\bgit\b[^;&|]*\bcommit\b/.test(command) && (!kept || at - kept.at > TURN_BASE_TTL_MS)) {
     try {
-      const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      const head = execFileSync(gitPath(), ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       const others = Object.entries(brain.turn_base ?? {}).filter(([k, b]) => k !== turnKey && at - b.at <= TURN_BASE_TTL_MS);
       brain.turn_base = Object.fromEntries([...others.slice(-20), [turnKey, { head, at }]]);
     } catch { /* no commit yet: the plain HEAD diff covers it */ }
@@ -1584,7 +1585,7 @@ const CTO_TASK_FILE = /^docs\/cto_jev\/features\/([^/]+)\/TASKS\.md$/;
 /** The turn changed code: tracked files against the base (or HEAD), plus untracked ones. Reads git, so sub-agent edits count. */
 function turnChangedCode(root: string, base: string | undefined): boolean {
   const git = (args: string[]) => {
-    try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+    try { return execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
   };
   // -z: without it git quotes a non-ASCII path, and the quoted name is not a code file.
   const files = [...git(['diff', '--name-only', '-z', base ?? 'HEAD']).split('\0'), ...git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0')];
@@ -1605,7 +1606,7 @@ function redLines(root: string, ticked: Ticked[], base: string | undefined, brai
   });
   if (!unproven.length || !turnChangedCode(root, base)) return [];
   let short = 'HEAD';
-  try { short = execFileSync('git', ['rev-parse', '--short', base ?? 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no commit yet */ }
+  try { short = execFileSync(gitPath(), ['rev-parse', '--short', base ?? 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no commit yet */ }
   const lines = unproven.slice(0, 5).map((id) => t(lang, 'red_missing', { id, base: short }));
   if (unproven.length > 5) lines.push(`[cto] … ${unproven.slice(5).join(', ')}`);
   return lines;
@@ -1650,7 +1651,7 @@ export async function agentStop(agent: Agent, input: StopInput, { root, lang, no
   // shortcut: with no recorded turn base, a switch committed mid-turn is already in HEAD and passes as manual; per-turn snapshots of plan files would close it.
   const oldCommand = (x: Ticked) => {
     let old = '';
-    try { old = execFileSync('git', ['show', `${base ?? 'HEAD'}:${x.file}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return undefined; }
+    try { old = execFileSync(gitPath(), ['show', `${base ?? 'HEAD'}:${x.file}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return undefined; }
     const accept = parseTasks(old, '', x.file).find((p) => p.id === taskName(x))?.accept;
     return accept && !isManualAccept(accept) ? accept : undefined;
   };

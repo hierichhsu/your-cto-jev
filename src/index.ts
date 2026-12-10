@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { agentNames, agents, type AgentName } from './agents.js';
 import { applyCredentials, credentialsPath, findRoot, loadConfig, loadCredentials, loadPrefs, modelsPrefs, saveCredentials, savePrefs } from './brain.js';
 import { DEFAULT_ORDER, providerOrder, providers } from './api.js';
+import { gitPath } from './brain.js';
 import { agentEdit, agentGuard, agentMenu, agentPost, agentPre, agentPrompt, agentReply, agentStop, gitCommit, gitPush, recordReview, stagedDiff } from './hooks.js';
 import { checkUpdate, currentVersion, runUpdate } from './update.js';
 import { doctor } from './doctor.js';
@@ -147,7 +148,7 @@ if (args[0] === '--hook' && args[1]) {
     let setUp = true;
     // isSetUp runs git with --path-format, which git < 2.31 rejects (same case the post-update refresh skips).
     try { setUp = !root || isSetUp(root); } catch {
-      console.error(t(lang, 'refresh_old_git', { version: spawnSync('git', ['--version'], { encoding: 'utf8' }).stdout?.trim() || '?' }));
+      console.error(t(lang, 'refresh_old_git', { version: spawnSync(gitPath(), ['--version'], { encoding: 'utf8' }).stdout?.trim() || '?' }));
       process.exit(1);
     }
     if (!setUp) { console.log(t(lang, 'refresh_none')); process.exit(0); }
