@@ -30,7 +30,10 @@
   },
   "files": [
     "dist",
-    "!dist/*.test.js"
+    "!dist/*.test.js",
+    "orca-plugin/orca-plugin.json",
+    "orca-plugin/src",
+    "!orca-plugin/src/*.test.*"
   ],
   "engines": {
     "node": ">=22"

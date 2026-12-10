@@ -338,6 +338,44 @@ Agreeing covers what is written, `Assumed:` lines included. A signed-off CONCEPT
 
 If a docs site generator is configured (`mkdocs.yml`, `docusaurus.config.*`, `_config.yml`, ...), setup reminds you to keep `docs/cto_jev/` out of it: PRODUCT.md holds your pricing and business rules.
 
+### Dashboard in Orca
+
+If you use the Orca desktop app, cto ships a plugin that lays out the flow of every worktree. Install it from the cto package, and run the same line again after each cto update:
+
+```bash
+orca plugin install "$(npm root -g)/your-cto-jev/orca-plugin"
+```
+
+The first run installs nothing. It stops with `approval_required` and lists what the plugin may access. If you agree, run the command it prints, which is the same line with `--approve <fingerprint>` added. The plugin version always equals the cto version. A test fails if they drift apart.
+
+- **Sidebar, 待你處理 / Waiting on you.** It lists, per worktree:
+  - draft docs to sign
+  - `manual` checks
+  - `Assumed:` lines
+  - `Left for the user:` items
+  - the agent's state
+
+  Worktrees without `docs/cto_jev/` are folded into one group.
+- **Full view.** Open `docs/cto_jev/INDEX.md` and switch the editor to the `cto` view. It has:
+  - a row of counts
+  - each draft doc in full, with Approve under it
+  - tabs: Features, page map, components, Product, Architecture, screenshots
+- **Approve.** It signs the version on screen. If the doc changed since you read it, nothing is signed and you are asked to read it again. Signing from the plugin and from a chat menu count the same.
+- **Comments.** Each comment carries its source (file and line) and is stored until the worktree's agent has finished its turn. Then the plugin types it into that agent's terminal. It never types while the agent is working or waiting at a menu or a permission prompt. The agent receives the source, your words and a fixed cto header, never text quoted from the docs.
+- **One write.** Approve is the only edit the plugin makes: it sets the doc's `Status:` line through cto. The plugin cannot tick tasks or change any other text.
+
+The sign command is meant for you, not the agent. cto has two checks against an agent running it:
+
+- In Claude Code, cto's hook blocks the usual ways of running the command.
+- cto refuses to sign when the shell carries an agent's environment marker. Claude Code, Codex, Gemini CLI and Cursor each set one.
+
+Both checks catch the obvious route, not a determined agent.
+
+The plugin reads everything through two commands, and other tools can use them too:
+
+- `cto dashboard --json` prints the whole flow of the repo as one JSON object. Add `--pending` for only what waits on you.
+- `cto shots-dir` prints the folder where look-review screenshots are kept. It is outside the repo, so they never reach git.
+
 ## Supported agents
 
 The git pre-commit and pre-push checks are always installed. They protect every agent and every human who commits or pushes from that repo.

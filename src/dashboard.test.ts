@@ -462,3 +462,14 @@ test('saveKeeping from a stale copy keeps the disk dashboard_done that was recor
   saveKeeping(root, stale);
   assert.deepEqual(brainOf(root).dashboard_done.map((d: { id: string }) => d.id), ['c1a2b3c4d', 'c9z8y7x6w']);
 });
+
+test('the Orca plugin ships with cto and carries the same version', () => {
+  const root = join(import.meta.dirname, '..');
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; files: string[] };
+  const plugin = JSON.parse(readFileSync(join(root, 'orca-plugin', 'orca-plugin.json'), 'utf8')) as { version: string };
+  assert.equal(plugin.version, pkg.version);
+  assert.ok(pkg.files.includes('orca-plugin/orca-plugin.json') && pkg.files.includes('orca-plugin/src'));
+  // Only those two and the test exclusion: no broader entry may pull in .orca/ or the plugin's tests.
+  assert.deepEqual(pkg.files.filter((f) => f.includes('orca-plugin')).sort(),
+    ['!orca-plugin/src/*.test.*', 'orca-plugin/orca-plugin.json', 'orca-plugin/src']);
+});
