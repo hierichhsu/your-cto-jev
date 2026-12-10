@@ -214,5 +214,5 @@ test('design_drift: zh-TW and en messages carry the detail and the required word
   for (const w of ['哪一邊對', '重簽', '這次不擋']) assert.ok(zh.includes(w), w);
   const en = t('en', 'local_design_drift', { detail: 'src/styles/a' });
   assert.match(en, /^\[cto\] src\/styles\/a /);
-  for (const w of ['which side is right', 'sign again', 'not blocking']) assert.ok(en.includes(w), w);
+  for (const w of ['which side is right', 'needs you to sign again', 'not blocking']) assert.ok(en.includes(w), w);
 });

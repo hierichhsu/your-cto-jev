@@ -93,6 +93,7 @@ test('the flow skill stops for the user only at the CONCEPT sign-off and the rel
   assert.ok(signoff.includes('SPEC.md carries no Status line'));
   const feature = between('## cto-jev feature', '## cto-jev tasks');
   for (const s of ['Talk before you write, about the CONCEPT only', 'what the user sees when it works', 'Do not walk them through the SPEC', 'No sign-off.', 'SPEC.md: no \`Status:\` line']) assert.ok(feature.includes(s), s);
+  assert.ok(feature.split('\n').find((l) => l.startsWith('**Stop:**'))?.includes('UX.md you wrote'), 'the feature Stop line lists the UX.md it wrote');
   for (const s of ['manual: <what to look at> @ <url, command or screenshot path>', '\`manual\` does not wait for the user', 'does not stop a run', 'This is the one place the user reads them']) assert.ok(t.includes(s), s);
   assert.ok(t.includes('never dropped by you'), 'only the user drops a task');
   assert.ok(between('## cto-jev tasks', '## cto-jev work').includes('names no end-to-end command, do not ask'), 'a missing e2e command is planned, not asked about');
