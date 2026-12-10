@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "cto-jev",
+  "name": "cto",
+  "version": "0.0.0",
+  "description": "Probe for the cto dashboard: checks the Orca behaviours the plugin relies on.",
+  "engines": {
+    "orca": ">=1.4.302"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "cto-probe",
+        "title": "cto probe",
+        "extensions": [".cto-probe"],
+        "entry": "src/editor.ts",
+        "frame": "isolated"
+      }
+    ],
+    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.created" }, { "on": "workspace.changed" }, { "on": "workspace.removed" }]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" }
+  ]
+}
