@@ -7,6 +7,7 @@ import type { OrcaNode, PanelContext } from 'orca';
 import type {
   Dashboard, DataGetOutput, DashboardPending, Found, InboxItem, ItemDraft, Lang, ManualItem, Worktree, WorktreeState,
 } from './protocol';
+import { REPLIES } from './protocol';
 
 const INDEX = 'docs/cto_jev/INDEX.md';
 const INBOX = 'inbox';
@@ -22,7 +23,8 @@ const STATE_LABEL: Record<WorktreeState, [string, string]> = {
   inactive: ['閒置', 'Idle'],
 };
 
-type Note = { id: string; key: string; mode: 'comment' | 'problem'; taskId: string | null; draft: ItemDraft };
+// `prefix` goes before the typed text: a 不對… correction sends the fixed reply's start plus what the user wrote.
+type Note = { id: string; key: string; mode: 'comment' | 'problem'; taskId: string | null; draft: ItemDraft; prefix?: string };
 type Tr = (zh: string, en: string) => string;
 type Tone = 'neutral' | 'accent' | 'warning';
 
@@ -82,10 +84,17 @@ const sendNote = async (n: Note, t: Tr) => {
   if (!text) return refusedHint(t);
   const r = n.mode === 'problem' && n.taskId !== null
     ? await plugin.request('manual', { id: n.id, taskId: n.taskId, ok: false, text })
-    : await plugin.request('item.send', { id: n.id, item: { ...n.draft, text } });
+    : await plugin.request('item.send', { id: n.id, item: { ...n.draft, text: (n.prefix ?? '') + text } });
   if ('error' in r) return refusedHint(t);
   set(note, null);
   set(noteText, '');
+  set(hint, null);
+  await reloadInbox();
+};
+// A one-click answer; once the inbox holds it, the row leaves the waiting list.
+const sendReply = async (id: string, draft: ItemDraft, text: string, t: Tr) => {
+  const r = await plugin.request('item.send', { id, item: { ...draft, text } });
+  if ('error' in r) return refusedHint(t);
   set(hint, null);
   await reloadInbox();
 };
@@ -170,10 +179,22 @@ function signRow(w: Worktree, s: { path: string; name: string }, t: Tr): OrcaNod
 function commentRow(w: Worktree, kind: 'assumed' | 'leftForUser', f: Found, t: Tr): OrcaNode {
   const draft: ItemDraft = { kind, file: f.file, line: f.line, quote: f.text, text: '' };
   const n: Note = { id: w.id, key: keyOf(w.id, draft, null), mode: 'comment', taskId: null, draft };
+  const R = REPLIES[langNow()];
+  const wrong: Note = { ...n, key: `${n.key}|wrong`, prefix: R.wrong };
+  const answers = kind === 'assumed'
+    ? [
+      <Button size="sm" onPress={guard(() => sendReply(w.id, draft, R.correct, t))}>{t('對', 'Correct')}</Button>,
+      <Button size="sm" variant="outline" onPress={guard(() => openNote(wrong))}>{t('不對…', 'Wrong…')}</Button>,
+    ]
+    : [
+      <Button size="sm" onPress={guard(() => sendReply(w.id, draft, R.fix, t))}>{t('要修', 'Fix it')}</Button>,
+      <Button size="sm" variant="outline" onPress={guard(() => sendReply(w.id, draft, R.leave, t))}>{t('不用修', 'Leave it')}</Button>,
+    ];
+  const open = read(note)?.key;
   // Indented and bare `Assumed:` lines are what cto returns too; the badge already says Assumed.
   return itemRow(kind === 'assumed' ? t('假設', 'Assumed') : t('待決定', 'Decide'), 'neutral', `${shortPath(f.file)}:${f.line}`, f.text.replace(/^\s*(?:[-*]\s+)?(?:Assumed:\s*)?/, ''),
-    [<Button variant="ghost" size="sm" onPress={guard(() => openNote(n))}>{t('留言', 'Comment')}</Button>],
-    [read(note)?.key === n.key ? noteBox(n, t) : null]);
+    [...answers, <Button variant="ghost" size="sm" onPress={guard(() => openNote(n))}>{t('留言', 'Comment')}</Button>],
+    [open === n.key || open === wrong.key ? noteBox(read(note) as Note, t) : null]);
 }
 
 function manualRow(w: Worktree, m: ManualItem, done: boolean, t: Tr): OrcaNode {

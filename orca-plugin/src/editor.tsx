@@ -1,8 +1,9 @@
 // The full-page view: a custom editor frame that shows one worktree's cto dashboard. It has no file access; the worker reads
 // the data, and Approve is the only write (the worker runs `cto dashboard sign`). Comments go through `item.send`.
 import type {
-  DataGetOutput, Dashboard, Doc, FeatureView, ItemDraft, ItemSendOutput, ShotReadOutput, SignOutput, TaskView, Worktree, WorktreesOutput,
+  DataGetOutput, Dashboard, Doc, FeatureView, Found, ItemDraft, Lang, ItemSendOutput, ShotReadOutput, SignOutput, TaskView, Worktree, WorktreesOutput,
 } from './protocol';
+import { REPLIES } from './protocol';
 
 // Agent events carry workspaceListId; workspace events carry the id under context.workspaceId.
 type FramePayload = { workspaceListId?: string; context?: { workspaceId?: string } };
@@ -25,9 +26,11 @@ export type Frame = {
 
 const TXT = {
   en: {
-    tabs: ['Features', 'Page map', 'Components', 'Product', 'Architecture', 'Screenshots'],
+    tabs: ['Waiting on you', 'Features', 'Page map', 'Components', 'Product', 'Architecture', 'Screenshots'],
     pending: 'Waiting on sign-off', signNote: 'You sign the version on screen', approve: 'Approve', concept: 'Concept',
-    showAll: 'Show all', collapse: 'Collapse',
+    showAll: 'Show all', collapse: 'Collapse', nothing: 'Nothing waiting on you',
+    confirm: 'Confirm', problem: 'Problem…', correct: 'Correct', wrong: 'Wrong…', allCorrect: 'All correct',
+    fix: 'Fix it', leave: 'Leave it', sent: 'Sent: ',
     tiles: ['Sign-off', 'Checks', 'Assumed', 'Decide'],
     status: { done: 'Done', active: 'Active', planned: 'Planned' },
     storybook: 'Storybook', noShell: 'Orca cannot open links from this frame', refresh: 'Refresh', retry: 'Retry',
@@ -46,9 +49,11 @@ const TXT = {
     usedBy: 'used by', plannedBy: 'planned by', shots: 'Screenshots',
   },
   'zh-TW': {
-    tabs: ['Features', '頁面地圖', '元件', 'Product', 'Architecture', '截圖'],
+    tabs: ['待你處理', 'Features', '頁面地圖', '元件', 'Product', 'Architecture', '截圖'],
     pending: '待簽核', signNote: '你簽的是畫面上這一版', approve: 'Approve', concept: 'CONCEPT 內容',
-    showAll: '展開全文', collapse: '收合',
+    showAll: '展開全文', collapse: '收合', nothing: '沒有待你處理的事',
+    confirm: '確認', problem: '有問題…', correct: '對', wrong: '不對…', allCorrect: '全部對',
+    fix: '要修', leave: '不用修', sent: '已送出：',
     tiles: ['待簽核', '待確認', '假設', '待決定'],
     status: { done: '完成', active: '進行中', planned: '規劃中' },
     storybook: 'Storybook', noShell: 'Orca 無法從這個畫面開啟連結', refresh: '重新整理', retry: '重試',
@@ -88,7 +93,11 @@ code{font-family:var(--orca-font-mono);font-size:11px;background:var(--orca-mute
 .chip{font-size:11px;padding:1px 8px;border:1px solid var(--orca-border);border-radius:999px;color:var(--orca-muted-foreground);white-space:nowrap}
 .todo{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .tile{display:flex;align-items:baseline;gap:8px;background:var(--orca-card);color:var(--orca-card-foreground);border:1px solid var(--orca-border);border-radius:var(--orca-radius);padding:10px 12px}
+button.tile{font-size:13px;text-align:left;cursor:pointer}
+button.tile:hover:not(:disabled){background:var(--orca-accent);color:var(--orca-accent-foreground)}
 .tile b{font-size:20px}
+.act{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.group-head{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px}
 .tile span{color:var(--orca-muted-foreground)}
 .pending{display:grid;gap:8px}
 .pending h2{font-size:14px;margin:0}
@@ -241,12 +250,17 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   let id = '';
   let out: DataGetOutput | null = null; // null while loading
   let header = true;
-  let tab = 0;
+  let tab: number | null = null; // null until the user picks one: Waiting on you when something waits, else Features
+  let jumpTo: string | null = null; // the data-k of the section a count tile asked for, scrolled to after the next draw
   let notice = '';
   let signing: string | null = null; // path of the sign-off whose sign request is in flight
   const stale = new Set<string>(); // sign-off paths whose hash changed under an event reload; Approve waits for a re-read
   const expanded = new Set<string>(); // sign-off paths opened with Show all; kept across redraws
-  let note: { key: string; draft: ItemDraft } | null = null; // the open comment box
+  // The open text box: a comment, a 不對… correction (`prefix` goes before the typed text) or a manual problem (`taskId`).
+  let note: { key: string; draft: ItemDraft; prefix: string; taskId: string | null } | null = null;
+  // Answers sent from this view, by worktree and file:line, so the row shows what went instead of its buttons.
+  // shortcut: kept in memory only, so a refresh or a reopen shows the buttons again; read the inbox here if that confuses.
+  const sent = new Map<string, string>();
   let noteText = '';
   // The open box's input is rebuilt on every draw; focus is put back on the new one when the old one had it.
   let noteInput: HTMLInputElement | null = null;
@@ -256,13 +270,14 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   const shotCache = new Map<string, Promise<ShotReadOutput>>();
 
   const dash = (): Dashboard | null => (out !== null && !('error' in out) ? out : null);
-  const t = () => TXT[dash()?.lang ?? (frame.locale.startsWith('zh') ? 'zh-TW' : 'en')];
+  const lang = (): Lang => dash()?.lang ?? (frame.locale.startsWith('zh') ? 'zh-TW' : 'en');
+  const t = () => TXT[lang()];
 
   // A manual load replaces what is shown and clears stale marks. An event reload (auto) does not swap a sign-off on
   // screen: when its hash changed, the old view stays and the doc is marked stale until the user re-reads it.
   const load = async (auto = false): Promise<void> => {
     const seq = ++loadSeq;
-    if (!auto) { out = null; stale.clear(); draw(); }
+    if (!auto) { out = null; stale.clear(); sent.clear(); draw(); }
     let r: DataGetOutput;
     try {
       r = await frame.plugin.request<DataGetOutput>('data.get', { id, full: true });
@@ -318,23 +333,37 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   };
 
   // Sends the open comment; its draft is the one its 留言 button was pressed on.
-  const sendNote = async (draft: ItemDraft): Promise<void> => {
-    const text = noteText.trim();
-    if (text === '') { notice = t().noteRefused; draw(); return; }
+  const sentKey = (draft: ItemDraft) => `${id}|${draft.file ?? ''}:${draft.line ?? ''}`;
+  // One reply: `item.send`, or `manual` for a check (`taskId`). True when the worker took it; otherwise the notice says why.
+  const deliver = async (draft: ItemDraft, text: string, taskId: string | null, ok = false): Promise<boolean> => {
     const L = t();
-    // A rejected request keeps the open box and its text, so the user can send again; the notice says why.
     let r: ItemSendOutput;
     try {
-      r = await frame.plugin.request<ItemSendOutput>('item.send', { id, item: { ...draft, text } });
+      r = taskId === null
+        ? await frame.plugin.request<ItemSendOutput>('item.send', { id, item: { ...draft, text } })
+        : await frame.plugin.request<ItemSendOutput>('manual', ok ? { id, taskId, ok: true } : { id, taskId, ok: false, text });
     } catch (e) {
       notice = `${L.noteFailed}: ${errText(e)}`;
-      draw();
-      return;
+      return false;
     }
-    if ('error' in r) {
-      notice = L.noteRefused;
-    } else {
-      notice = r.sent ? L.noteSent : L.noteWaiting;
+    if ('error' in r) { notice = L.noteRefused; return false; }
+    notice = r.sent ? L.noteSent : L.noteWaiting;
+    return true;
+  };
+  // A one-click answer; the row then shows what was sent.
+  const answer = async (draft: ItemDraft, text: string, taskId: string | null = null, ok = false, shown = text): Promise<void> => {
+    if (await deliver(draft, text, taskId, ok)) sent.set(sentKey(draft), shown);
+    draw();
+  };
+  // The open box's text. A rejected request keeps the box and its text, so the user can send again.
+  const sendNote = async (): Promise<void> => {
+    if (note === null) return;
+    const text = noteText.trim();
+    if (text === '') { notice = t().noteRefused; draw(); return; }
+    const { draft, prefix, taskId } = note;
+    if (await deliver(draft, prefix + text, taskId)) {
+      // A plain comment leaves the row's answer buttons; a correction or a problem is the row's answer.
+      if (prefix !== '' || taskId !== null) sent.set(sentKey(draft), prefix + text);
       note = null;
       noteText = '';
     }
@@ -354,13 +383,15 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
 
   // The 留言 button of one block, and its box when open. Each block passes the file and line it sits on.
   // The button is hidden until hover or focus within the block, but it stays in the DOM so Tab reaches it.
-  const commentSlot = (draft: ItemDraft): HTMLElement => {
-    const key = `${draft.file ?? ''}:${draft.line ?? ''}`;
+  const commentSlot = (draft: ItemDraft): HTMLElement =>
+    noteSlot(t().comment, 'comment', `${draft.file ?? ''}:${draft.line ?? ''}`, draft, '', null, 'cmt');
+  // A button that opens a text box under it: `prefix` goes before the typed text, `taskId` sends it as a manual problem.
+  const noteSlot = (label: string, k: string, key: string, draft: ItemDraft, prefix: string, taskId: string | null, cls: string): HTMLElement => {
     const open = note?.key === key;
-    const box = make('div', '', '', open ? 'cmt on' : 'cmt');
-    const b = make('button', t().comment, 'comment');
+    const box = make('div', '', '', open ? `${cls} on` : cls);
+    const b = make('button', label, k);
     b.addEventListener('click', () => {
-      note = note?.key === key ? null : { key, draft };
+      note = note?.key === key ? null : { key, draft, prefix, taskId };
       noteText = '';
       draw();
     });
@@ -373,7 +404,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
       input.addEventListener('blur', () => { noteFocused = false; });
       noteInput = input;
       const send = make('button', t().send, 'note-send');
-      send.addEventListener('click', () => { void sendNote(draft); });
+      send.addEventListener('click', () => { void sendNote(); });
       box.append(input, send);
     }
     return box;
@@ -451,16 +482,18 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     return card;
   };
 
-  const tabBody = (d: Dashboard): HTMLElement[] => {
+  const tabBody = (d: Dashboard, cur: number): HTMLElement[] => {
     const L = t();
-    switch (tab) {
+    switch (cur) {
       case 0:
-        return (d.features ?? []).map(featureCard);
+        return waitingBody(d);
       case 1:
+        return (d.features ?? []).map(featureCard);
+      case 2:
         return (d.pages ?? []).map((p) => block(null,
           { kind: 'comment', file: d.docs?.ux?.path ?? null, line: p.line, quote: p.text, text: '' },
           [make('div', `${p.id} ${p.text} — ${p.features.join(', ')}`)]));
-      case 2:
+      case 3:
         return (d.components ?? []).map((c) => {
           const body = [
             make('div', c.path, '', 'muted'),
@@ -474,9 +507,9 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
           for (const path of paths) body.push(shotSlot(path));
           return block(c.name, { kind: 'comment', file: d.docs?.design?.path ?? null, line: c.line, quote: c.quote, text: '' }, body);
         });
-      case 3:
-        return [docBody(d.docs?.product)];
       case 4:
+        return [docBody(d.docs?.product)];
+      case 5:
         return [docBody(d.docs?.architecture)];
       default:
         return (d.screenshots ?? []).map((s) => {
@@ -488,19 +521,121 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     }
   };
 
-  // The Assumed and Decide items: the panel lists four, so the rest are read and commented here, one block each.
-  const openItems = (d: Dashboard): HTMLElement | null => {
+  const button = (label: string, k: string, onClick: () => void, cls = ''): HTMLElement => {
+    const b = make('button', label, k, cls);
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  const draftOf = (kind: 'assumed' | 'leftForUser', f: Found): ItemDraft => ({ kind, file: f.file, line: f.line, quote: f.text, text: '' });
+  // A row's answer buttons, or what was already sent from it.
+  const answerRow = (draft: ItemDraft, buttons: HTMLElement[]): HTMLElement => {
+    const row = make('div', '', '', 'act');
+    const done = sent.get(sentKey(draft));
+    if (done === undefined) row.append(...buttons);
+    else row.append(make('span', `${t().sent}${done}`, 'sent', 'muted'));
+    return row;
+  };
+  // One answerable block; `item` marks it for the count of rows.
+  const item = (heading: string | null, draft: ItemDraft, body: HTMLElement[]): HTMLElement => {
+    const b = block(heading, draft, body);
+    b.setAttribute('data-k', 'item');
+    return b;
+  };
+  const section = (k: string, title: string): HTMLElement => {
+    const sec = make('section', '', k, 'pending');
+    sec.append(make('h2', title));
+    return sec;
+  };
+
+  // Manual checks: what to look at and where, with Confirm and Problem as in the sidebar.
+  const manualSection = (d: Dashboard): HTMLElement | null => {
+    const checks = d.pending?.manual ?? [];
+    if (checks.length === 0) return null;
     const L = t();
-    const rows = [
-      ...(d.pending?.assumed ?? []).map((f) => ({ f, kind: 'assumed' as const, label: L.tiles[2] })),
-      ...(d.pending?.leftForUser ?? []).map((f) => ({ f, kind: 'leftForUser' as const, label: L.tiles[3] })),
-    ];
-    if (rows.length === 0) return null;
-    const sec = make('section', '', 'open-items', 'pending');
-    for (const { f, kind, label } of rows) {
-      sec.append(block(label, { kind, file: f.file, line: f.line, quote: f.text, text: '' }, [make('div', `${f.file}:${f.line}`, '', 'muted'), pre(f.text)]));
+    const sec = section('manual', L.tiles[1]);
+    for (const m of checks) {
+      const draft: ItemDraft = { kind: 'manual', file: m.file, line: m.line, quote: m.task, text: '' };
+      sec.append(item(m.id, draft, [
+        make('div', m.where === null ? m.what : `${m.what} · ${m.where}`),
+        answerRow(draft, [
+          button(L.confirm, 'confirm', () => { void answer(draft, '', m.id, true, L.confirm); }, 'primary'),
+          noteSlot(L.problem, 'problem', `${sentKey(draft)}|problem`, draft, '', m.id, 'act'),
+        ]),
+      ]));
     }
     return sec;
+  };
+
+  // Assumed lines, grouped by file; each answers Correct or Wrong…, and a file answers All correct at once.
+  const assumedSection = (d: Dashboard): HTMLElement | null => {
+    const found = d.pending?.assumed ?? [];
+    if (found.length === 0) return null;
+    const L = t();
+    const R = REPLIES[lang()];
+    const sec = section('assumed', L.tiles[2]);
+    for (const file of [...new Set(found.map((f) => f.file))]) {
+      const rows = found.filter((f) => f.file === file).map((f) => ({ f, draft: draftOf('assumed', f) }));
+      const open = rows.filter((r) => !sent.has(sentKey(r.draft)));
+      const head = make('div', '', '', 'group-head');
+      head.append(make('span', file, '', 'muted'), make('span', '', '', 'grow'));
+      if (open.length > 0) {
+        head.append(button(L.allCorrect, 'all-correct', () => {
+          void (async () => {
+            for (const r of open) if (await deliver(r.draft, R.correct, null)) sent.set(sentKey(r.draft), R.correct);
+            draw();
+          })();
+        }));
+      }
+      sec.append(head);
+      for (const { f, draft } of rows) {
+        sec.append(item(null, draft, [
+          make('div', `:${f.line}`, '', 'muted'),
+          pre(f.text.replace(/^\s*(?:[-*]\s+)?(?:Assumed:\s*)?/, '')),
+          answerRow(draft, [
+            button(L.correct, 'correct', () => { void answer(draft, R.correct); }, 'primary'),
+            noteSlot(L.wrong, 'wrong', `${sentKey(draft)}|wrong`, draft, R.wrong, null, 'act'),
+          ]),
+        ]));
+      }
+    }
+    return sec;
+  };
+
+  // Left-for-the-user items of the last review: Fix it, Leave it, or a comment (the block's own 留言).
+  const decideSection = (d: Dashboard): HTMLElement | null => {
+    const found = d.pending?.leftForUser ?? [];
+    if (found.length === 0) return null;
+    const L = t();
+    const R = REPLIES[lang()];
+    const sec = section('decide', L.tiles[3]);
+    for (const f of found) {
+      const draft = draftOf('leftForUser', f);
+      sec.append(item(null, draft, [
+        make('div', `${f.file}:${f.line}`, '', 'muted'),
+        pre(f.text),
+        answerRow(draft, [
+          button(L.fix, 'fix', () => { void answer(draft, R.fix); }),
+          button(L.leave, 'leave', () => { void answer(draft, R.leave); }),
+        ]),
+      ]));
+    }
+    return sec;
+  };
+
+  // The Waiting on you tab; `anchors` keeps each section for the count tiles to scroll to.
+  const anchors = new Map<string, HTMLElement>();
+  const waitingBody = (d: Dashboard): HTMLElement[] => {
+    anchors.clear();
+    const parts: [string, HTMLElement | null][] = [
+      ['pending', pendingSection(d)], ['manual', manualSection(d)], ['assumed', assumedSection(d)], ['decide', decideSection(d)],
+    ];
+    const shown: HTMLElement[] = [];
+    for (const [k, el] of parts) {
+      if (el === null) continue;
+      anchors.set(k, el);
+      shown.push(el);
+    }
+    return shown.length > 0 ? shown : [make('div', t().nothing, 'nothing', 'notice')];
   };
 
   // The sign-off cards: each draft's full text, and its Approve in the foot. Absent when nothing waits for sign-off.
@@ -560,23 +695,26 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     if (!d.flow) return [make('div', L.noDocs, 'notice')];
     const pend = d.pending ?? { signoff: [], assumed: [], leftForUser: [], manual: [] };
     const counts = [pend.signoff.length, pend.manual.length, pend.assumed.length, pend.leftForUser.length];
+    const cur = tab ?? (counts.some((n) => n > 0) ? 0 : 1);
+    // Each count tile opens Waiting on you at its section; the section is scrolled to after the draw.
+    const SECTIONS = ['pending', 'manual', 'assumed', 'decide'];
     const tiles = make('div', '', 'todo', 'todo');
     L.tiles.forEach((label, i) => {
-      const tile = make('div', '', 'tile', 'tile');
+      const tile = make('button', '', 'tile', 'tile') as HTMLButtonElement;
       tile.append(make('b', String(counts[i])), make('span', label));
+      tile.disabled = counts[i] === 0;
+      tile.addEventListener('click', () => { tab = 0; jumpTo = SECTIONS[i]; draw(); });
       tiles.append(tile);
     });
     const bar = make('div', '', '', 'tabs');
     L.tabs.forEach((label, i) => {
-      const b = make('button', label, 'tab', i === tab ? 'on' : '');
+      const b = make('button', label, 'tab', i === cur ? 'on' : '');
       b.addEventListener('click', () => { tab = i; draw(); });
       bar.append(b);
     });
     const panel = make('div', '', 'panel', 'panel');
-    panel.append(...tabBody(d));
-    const sign = pendingSection(d);
-    const items = openItems(d);
-    return [tiles, ...(sign === null ? [] : [sign]), ...(items === null ? [] : [items]), bar, panel];
+    panel.append(...tabBody(d, cur));
+    return [tiles, bar, panel];
   };
 
   const draw = (): void => {
@@ -605,6 +743,11 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     // The old input is gone, so the flag says no until the new one takes focus (its focus listener sets it again).
     noteFocused = false;
     if (keepFocus && noteInput !== null) noteInput.focus();
+    if (jumpTo !== null) {
+      const target = anchors.get(jumpTo);
+      jumpTo = null;
+      target?.scrollIntoView({ block: 'start' });
+    }
   };
 
   // A reload is one trailing 2 s after the last event for the worktree on screen.

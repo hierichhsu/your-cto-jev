@@ -71,6 +71,22 @@ export type InboxItem = {
 }
 export type ItemDraft = { kind: InboxKind; file: string | null; line: number | null; quote: string | null; text: string }
 export type ItemSendInput = { id: string; item: ItemDraft }
+// The fixed replies of the answer buttons, the same in the sidebar and the full view. `wrong` is followed by the user's text.
+// The worker's message tells the agent what to do with any reply, so these need no rule of their own.
+export const REPLIES: Record<Lang, { correct: string; wrong: string; fix: string; leave: string }> = {
+  en: {
+    correct: 'Correct as written',
+    wrong: 'Wrong; it should be: ',
+    fix: 'Fix it: add a task to TASKS.md',
+    leave: 'Leave it: accept it as is and note that in REVIEW.md',
+  },
+  'zh-TW': {
+    correct: '對，照這條做',
+    wrong: '不對，改成：',
+    fix: '要修：在 TASKS.md 加一個 task',
+    leave: '不用修：接受現狀，在 REVIEW.md 註明',
+  },
+};
 export type ItemSendOutput = { ok: true; sent: boolean } | { error: 'refused' }
 export type ManualInput = { id: string; taskId: string; ok: boolean; text?: string }
 

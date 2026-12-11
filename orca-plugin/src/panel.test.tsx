@@ -454,6 +454,36 @@ test('the more line reads "N more in the full view" in English', async () => {
   assert.ok(p.find({ text: '7 more in the full view' }));
 });
 
+test('Correct sends the fixed reply for an Assumed row; a Decide row has Fix it, Leave it and Comment', async () => {
+  const decide = { file: 'docs/cto_jev/features/a/REVIEW.md', line: 9, text: '  - P3 pick one' };
+  const h = harness({ worktrees: [wt('A')], dashes: { A: withPending({ assumed: [assumed], leftForUser: [decide] }) } });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  assert.ok(p.find({ text: 'Wrong…' }));
+  assert.ok(p.find({ text: 'Fix it' }) && p.find({ text: 'Leave it' }));
+  assert.equal(p.findAll({ text: 'Comment' }).length, 2, 'both rows keep their comment');
+  await p.press({ text: 'Correct' });
+  await p.press({ text: 'Leave it' });
+  assert.deepEqual(h.calls.filter((c) => c.name === 'item.send').map((c) => c.input), [
+    { id: 'A', item: { kind: 'assumed', file: assumed.file, line: assumed.line, quote: assumed.text, text: 'Correct as written' } },
+    { id: 'A', item: { kind: 'leftForUser', file: decide.file, line: decide.line, quote: decide.text, text: 'Leave it: accept it as is and note that in REVIEW.md' } },
+  ]);
+});
+
+test('Wrong… opens a box and sends the correction after the fixed prefix', async () => {
+  const h = harness({ worktrees: [wt('A')], dashes: { A: withPending({ assumed: [assumed] }) } });
+  const p = await h.mounted();
+  await p.settled();
+  assert.ok(h.count('data.get', 'A') > 0);
+  await p.press({ text: 'Wrong…' });
+  await p.type({ label: 'Message' }, 'use B');
+  await p.press({ text: 'Send' });
+  const sent = h.calls.filter((c) => c.name === 'item.send');
+  assert.equal(sent.length, 1);
+  assert.equal((sent[0].input as { item: { text: string } }).item.text, 'Wrong; it should be: use B');
+});
+
 test('the more line opens the full view of its worktree', async () => {
   const h = harness({
     worktrees: [wt('A')],
