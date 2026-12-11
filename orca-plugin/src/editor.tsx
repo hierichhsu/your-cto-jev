@@ -179,7 +179,8 @@ const cells = (line: string): string[] => {
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (c === '\\' && s[i + 1] === '|') { cur += '|'; i++; continue; }
-    if (c === '`') code = !code;
+    // A backtick with no closing one is a plain character, as in GFM.
+    if (c === '`' && (code || s.includes('`', i + 1))) code = !code;
     if (c === '|' && !code) { out.push(cur.trim()); cur = ''; continue; }
     cur += c;
   }
@@ -353,8 +354,8 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   };
 
   // Sends the open comment; its draft is the one its 留言 button was pressed on.
-  // The quote is part of the key: when an answered line is removed, the line that moves up into its place is a new row.
-  const sentKey = (draft: ItemDraft) => `${id}|${draft.file ?? ''}:${draft.line ?? ''}|${draft.quote ?? ''}`;
+  // File and quote, not the line, as the sidebar: lines move when the agent rewrites the ones above.
+  const sentKey = (draft: ItemDraft) => `${id}|${draft.file ?? ''}|${draft.quote ?? ''}`;
   const busy = new Set<string>(); // rows whose one-click answer is in flight
   // One reply: `item.send`, or `manual` for a check (`taskId`). True when the worker took it; otherwise the notice says why.
   const deliver = async (draft: ItemDraft, text: string, taskId: string | null, ok = false): Promise<boolean> => {

@@ -902,6 +902,34 @@ test('a double click sends once', async () => {
   assert.equal(callsOf('item.send').filter((c) => (c.input as { item: { kind: string } }).item.kind === 'leftForUser').length, 1);
 });
 
+test('an answered line that moves up stays sent', async () => {
+  const F = 'docs/cto_jev/features/a/SPEC.md';
+  let assumed = [{ file: F, line: 3, text: '- Assumed: one' }, { file: F, line: 4, text: '- Assumed: two' }];
+  const reply: Reply = (name) => {
+    if (name === 'worktrees') return WTS;
+    if (name !== 'data.get') return { ok: true, sent: true };
+    return dashFor({ pending: { signoff: [], manual: [], assumed, leftForUser: [] } });
+  };
+  const { root, callsOf, emit } = await open({ reply });
+  assert.ok(callsOf('data.get').length > 0);
+  await root.one('assumed').all('correct')[1].press();
+  await settle();
+  assert.equal(callsOf('item.send').length, 1);
+  // The agent rewrote line 3 first; the answered line 4, not yet rewritten, moved up.
+  assumed = [{ file: F, line: 3, text: '- Assumed: two' }];
+  emit('agent.status.changed', { workspaceListId: 'A' });
+  await wait(2100);
+  assert.equal(callsOf('data.get').length, 2);
+  assert.equal(root.one('assumed').all('correct').length, 0, 'the moved line keeps its sent mark');
+  assert.equal(root.one('sent').textContent, 'Sent: Correct as written');
+});
+
+test('an unclosed backtick splits', async () => {
+  const { root, callsOf } = await open({ reply: signText('| a | b |\n|---|---|\n| it`s | x |') });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.deepEqual(root.one('pending').tags('td').map((c) => c.textContent), ['it`s', 'x']);
+});
+
 test('numbered list keeps its numbers', async () => {
   const { root, callsOf } = await open({ reply: signText('1. a\n2. b\n  - sub\n3. c\n\n4. d') });
   assert.ok(callsOf('data.get').length > 0);
