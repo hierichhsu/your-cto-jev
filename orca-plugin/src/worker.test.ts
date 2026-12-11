@@ -71,6 +71,7 @@ function makeHost(o: {
       'workspace.list': () => ({ workspaces: o.workspaces ?? [wt('A'), wt('B')], truncated: false }),
       'agents.list': () => ({ agents: o.agents?.() ?? [] }),
       'terminal.sendText': () => ({ accepted: o.accepted?.() ?? true }),
+      'workspace.open': { opened: true },
       'editor.open': { opened: true },
       'terminal.focus': { focused: true },
       ...o.results,
@@ -514,6 +515,17 @@ test('open refuses a file outside the repo and opens a repo file in the worktree
   assert.equal(w.host.callsOf('editor.open').length, 0);
   assert.deepEqual(await w.request('open', { id: 'A', file: 'docs/cto_jev/INDEX.md' }), { ok: true });
   assert.deepEqual(w.host.callsOf('editor.open'), [{ workspaceId: 'A', path: 'docs/cto_jev/INDEX.md' }]);
+});
+
+test('open shows the worktree first, then opens the file in it', async () => {
+  const order: string[] = [];
+  const results = {
+    'workspace.open': (p: { workspaceId: string }) => { order.push(`workspace ${p.workspaceId}`); return { opened: true }; },
+    'editor.open': (p: { path: string }) => { order.push(`editor ${p.path}`); return { opened: true }; },
+  };
+  const w = await mountWorker(worker, { host: makeHost({ results }) });
+  assert.deepEqual(await w.request('open', { id: 'B', file: 'docs/cto_jev/INDEX.md' }), { ok: true });
+  assert.deepEqual(order, ['workspace B', 'editor docs/cto_jev/INDEX.md']);
 });
 
 test('focus passes the terminal to terminal.focus and reports whether it took', async () => {

@@ -364,6 +364,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const wt = await worktreeById(id);
     if (!wt || !relativeInside(file)) return { error: 'refused' };
     try {
+      // editor.open adds the tab inside that worktree without showing it; a sign-off is often in another worktree.
+      await orca.host.call('workspace.open', { workspaceId: wt.id });
       await orca.host.call('editor.open', { workspaceId: wt.id, path: file });
       return { ok: true };
     } catch { return { error: 'failed' }; }
