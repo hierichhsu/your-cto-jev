@@ -369,7 +369,7 @@ The first run installs nothing. It stops with `approval_required` and lists what
 The sign command (`cto dashboard sign`) is meant for you, not the agent. cto has two checks against an agent running it:
 
 - In Claude Code, cto's hook blocks the usual ways of running the command.
-- cto refuses to sign when the shell has one of these variables set to a non-empty value: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `GEMINI_CLI`, `CURSOR_AGENT`. The list is the names cto looks for. `CODEX_SANDBOX` may be set only inside Codex's sandbox, so a Codex shell outside it may not be refused by this check.
+- cto refuses to sign when the shell has one of these variables set, even to an empty value: `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `GEMINI_CLI`, `CURSOR_AGENT`. The list is the names cto looks for. `CODEX_SANDBOX` may be set only inside Codex's sandbox, so a Codex shell outside it may not be refused by this check.
 
 Both checks catch the obvious route, not a determined agent.
 

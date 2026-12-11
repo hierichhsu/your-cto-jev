@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "cto-jev",
   "name": "cto",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "description": "cto's dashboard: what needs your answer across worktrees, sign-offs, and agent status.",
   "engines": {
     "orca": ">=1.4.302"
