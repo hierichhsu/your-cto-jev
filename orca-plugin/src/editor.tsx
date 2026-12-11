@@ -170,8 +170,22 @@ const inline = (text: string, parent: HTMLElement): HTMLElement => {
   });
   return parent;
 };
-// A table row's cells; the outer pipes are optional.
-const cells = (line: string): string[] => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+// A table row's cells; the outer pipes are optional. A pipe inside `code` or written `\|` stays in its cell.
+const cells = (line: string): string[] => {
+  const out: string[] = [];
+  let cur = '';
+  let code = false;
+  const s = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && s[i + 1] === '|') { cur += '|'; i++; continue; }
+    if (c === '`') code = !code;
+    if (c === '|' && !code) { out.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  out.push(cur.trim());
+  return out;
+};
 // A paragraph that only says the section is not filled in yet.
 const PLACEHOLDER = /^(?:unknown|TBD|待定)$/i;
 // `#` to `###` become h2 to h4 (the card title is the h1 level), `- ` and `1. ` lines lists, `|` lines a table,
@@ -180,7 +194,7 @@ const PLACEHOLDER = /^(?:unknown|TBD|待定)$/i;
 const markdown = (text: string, dropTitle = false): HTMLElement[] => {
   const out: HTMLElement[] = [];
   let list: { el: HTMLElement; tag: string } | null = null;
-  let table: { body: HTMLElement; head: boolean } | null = null;
+  let table: { body: HTMLElement; rows: number } | null = null;
   let statusSeen = false;
   let first = true;
   for (const raw of text.split('\n')) {
@@ -190,26 +204,32 @@ const markdown = (text: string, dropTitle = false): HTMLElement[] => {
     first = false;
     if (line.trimStart().startsWith('|')) {
       list = null;
-      if (/^[\s|:-]+$/.test(line)) continue; // the |---|---| separator
+      // Only the second row is the |---|---| separator; a later row of dashes is a body row.
+      if (table?.rows === 1 && /^[\s|:-]+$/.test(line) && line.includes('-')) { table.rows++; continue; }
       if (table === null) {
         const el = make('table');
         const wrap = make('div', '', '', 'table-wrap');
         wrap.append(el);
         out.push(wrap);
-        table = { body: el, head: true };
+        table = { body: el, rows: 0 };
       }
       const tr = make('tr');
-      for (const c of cells(line)) tr.append(inline(c, make(table.head ? 'th' : 'td')));
+      for (const c of cells(line)) tr.append(inline(c, make(table.rows === 0 ? 'th' : 'td')));
       table.body.append(tr);
-      table.head = false;
+      table.rows++;
       continue;
     }
     table = null;
-    const item = /^\s*(?:([-*])|\d+\.) (.*)$/.exec(line);
+    const item = /^\s*(?:([-*])|(\d+)\.) (.*)$/.exec(line);
     if (item !== null) {
       const tag = item[1] === undefined ? 'ol' : 'ul';
-      if (list === null || list.tag !== tag) { list = { el: make(tag), tag }; out.push(list.el); }
-      list.el.append(inline(item[2], make('li')));
+      if (list === null || list.tag !== tag) {
+        list = { el: make(tag), tag };
+        // A numbered list broken by a blank line or a sub-bullet goes on from its own number.
+        if (tag === 'ol' && item[2] !== '1') list.el.setAttribute('start', item[2]);
+        out.push(list.el);
+      }
+      list.el.append(inline(item[3], make('li')));
       continue;
     }
     list = null;
@@ -255,7 +275,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   let notice = '';
   let signing: string | null = null; // path of the sign-off whose sign request is in flight
   const stale = new Set<string>(); // sign-off paths whose hash changed under an event reload; Approve waits for a re-read
-  const expanded = new Set<string>(); // sign-off paths opened with Show all; kept across redraws
+  const expanded = new Set<string>(); // worktree id and sign-off path opened with Show all; kept across redraws
   // The open text box: a comment, a 不對… correction (`prefix` goes before the typed text) or a manual problem (`taskId`).
   let note: { key: string; draft: ItemDraft; prefix: string; taskId: string | null } | null = null;
   // Answers sent from this view, by worktree and file:line, so the row shows what went instead of its buttons.
@@ -333,7 +353,9 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   };
 
   // Sends the open comment; its draft is the one its 留言 button was pressed on.
-  const sentKey = (draft: ItemDraft) => `${id}|${draft.file ?? ''}:${draft.line ?? ''}`;
+  // The quote is part of the key: when an answered line is removed, the line that moves up into its place is a new row.
+  const sentKey = (draft: ItemDraft) => `${id}|${draft.file ?? ''}:${draft.line ?? ''}|${draft.quote ?? ''}`;
+  const busy = new Set<string>(); // rows whose one-click answer is in flight
   // One reply: `item.send`, or `manual` for a check (`taskId`). True when the worker took it; otherwise the notice says why.
   const deliver = async (draft: ItemDraft, text: string, taskId: string | null, ok = false): Promise<boolean> => {
     const L = t();
@@ -350,9 +372,16 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     notice = r.sent ? L.noteSent : L.noteWaiting;
     return true;
   };
-  // A one-click answer; the row then shows what was sent.
+  // A one-click answer; the row then shows what was sent. A row already answered or still sending sends nothing.
   const answer = async (draft: ItemDraft, text: string, taskId: string | null = null, ok = false, shown = text): Promise<void> => {
-    if (await deliver(draft, text, taskId, ok)) sent.set(sentKey(draft), shown);
+    const k = sentKey(draft);
+    if (busy.has(k) || sent.has(k)) return;
+    busy.add(k);
+    try {
+      if (await deliver(draft, text, taskId, ok)) sent.set(k, shown);
+    } finally {
+      busy.delete(k);
+    }
     draw();
   };
   // The open box's text. A rejected request keeps the box and its text, so the user can send again.
@@ -581,8 +610,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
       if (open.length > 0) {
         head.append(button(L.allCorrect, 'all-correct', () => {
           void (async () => {
-            for (const r of open) if (await deliver(r.draft, R.correct, null)) sent.set(sentKey(r.draft), R.correct);
-            draw();
+            for (const r of open) await answer(r.draft, R.correct);
           })();
         }));
       }
@@ -651,12 +679,13 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
       head.append(make('b', `${s.name} · ${s.status}`), make('span', s.path, '', 'muted'));
       const blocks = markdown(s.text, true);
       const fold = blocks.length > FOLD_BLOCKS;
-      const doc = make('div', '', '', fold && !expanded.has(s.path) ? 'doc clamp' : 'doc');
+      const ek = `${id}|${s.path}`;
+      const doc = make('div', '', '', fold && !expanded.has(ek) ? 'doc clamp' : 'doc');
       doc.append(...blocks);
       // Outside the clamped box, so the fold never hides its own button.
-      const more = fold ? make('button', expanded.has(s.path) ? L.collapse : L.showAll, 'expand', 'expand') : null;
+      const more = fold ? make('button', expanded.has(ek) ? L.collapse : L.showAll, 'expand', 'expand') : null;
       more?.addEventListener('click', () => {
-        if (!expanded.delete(s.path)) expanded.add(s.path);
+        if (!expanded.delete(ek)) expanded.add(ek);
         draw();
       });
       const foot = make('div', '', '', 'sign-foot');

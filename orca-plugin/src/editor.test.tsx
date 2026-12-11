@@ -854,3 +854,82 @@ test('Wrong… sends the correction after the fixed prefix; Fix it and Leave it 
   assert.equal((other.callsOf('item.send')[0].input as { item: { kind: string; text: string } }).item.text,
     'Leave it: accept it as is and note that in REVIEW.md');
 });
+
+test('a line that moves up keeps its buttons', async () => {
+  const F = 'docs/cto_jev/features/a/SPEC.md';
+  let assumed = [{ file: F, line: 3, text: '- Assumed: one' }, { file: F, line: 4, text: '- Assumed: two' }];
+  const reply: Reply = (name) => {
+    if (name === 'worktrees') return WTS;
+    if (name !== 'data.get') return { ok: true, sent: true };
+    return dashFor({ pending: { signoff: [], manual: [], assumed, leftForUser: [] } });
+  };
+  const { root, callsOf, emit } = await open({ reply });
+  assert.ok(callsOf('data.get').length > 0);
+  await root.one('assumed').all('correct')[0].press();
+  await settle();
+  assert.equal(callsOf('item.send').length, 1);
+  // The agent replaced line 3 with the rule; line 4 moved up into its place.
+  assumed = [{ file: F, line: 3, text: '- Assumed: two' }];
+  emit('agent.status.changed', { workspaceListId: 'A' });
+  await wait(2100);
+  assert.equal(callsOf('data.get').length, 2);
+  assert.equal(root.one('assumed').all('correct').length, 1, 'the moved-up line still has Correct');
+  assert.equal(root.all('sent').length, 0);
+});
+
+test('a double click sends once', async () => {
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  const reply: Reply = async (name, input) => {
+    if (name === 'item.send') { await held; return { ok: true, sent: true }; }
+    return answerReply()(name, input);
+  };
+  const { root, callsOf } = await open({ reply });
+  assert.ok(callsOf('data.get').length > 0);
+  const correct = root.one('assumed').all('correct')[1];
+  void correct.press();
+  void correct.press();
+  void root.one('all-correct').press();
+  await settle();
+  release();
+  await settle();
+  await settle();
+  const lines = callsOf('item.send').map((c) => (c.input as { item: { line: number } }).item.line).sort();
+  assert.deepEqual(lines, [3, 4], 'one send per line');
+  void root.one('fix').press();
+  void root.one('fix').press();
+  await settle();
+  assert.equal(callsOf('item.send').filter((c) => (c.input as { item: { kind: string } }).item.kind === 'leftForUser').length, 1);
+});
+
+test('numbered list keeps its numbers', async () => {
+  const { root, callsOf } = await open({ reply: signText('1. a\n2. b\n  - sub\n3. c\n\n4. d') });
+  assert.ok(callsOf('data.get').length > 0);
+  const ols = root.one('pending').tags('ol');
+  assert.deepEqual(ols.map((ol) => ol.attrs.get('start')), [undefined, '3', '4']);
+});
+
+test('placeholder row stays', async () => {
+  const { root, callsOf } = await open({ reply: signText('| a | b |\n|---|---|\n| - | - |\n| 1 | 2 |') });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.deepEqual(root.one('pending').tags('td').map((c) => c.textContent), ['-', '-', '1', '2']);
+});
+
+test('pipe inside code', async () => {
+  const { root, callsOf } = await open({ reply: signText('| x | y |\n|---|---|\n| `a|b` | c\\|d |') });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.deepEqual(root.one('pending').tags('td').map((c) => c.textContent), ['a|b', 'c|d']);
+});
+
+test('expanded per worktree', async () => {
+  const text = ['# PRODUCT', 'Status: draft', ...Array.from({ length: 11 }, (_, i) => `## s${i}`)].join('\n');
+  const { root, callsOf } = await open({ reply: signText(text) });
+  assert.ok(callsOf('data.get').length > 0);
+  await root.one('expand').press();
+  assert.equal(root.one('expand').textContent, 'Collapse');
+  const sel = root.one('wt');
+  sel.value = 'B';
+  await sel.dispatch('change');
+  await settle();
+  assert.equal(root.one('expand').textContent, 'Show all', "B's PRODUCT.md starts folded");
+});
