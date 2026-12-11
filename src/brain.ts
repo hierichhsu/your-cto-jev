@@ -1,7 +1,34 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import type { Signal, TurnAction } from './types.js';
+
+// Lives here because brain.ts imports no src module at runtime, so every git caller can import it without a cycle.
+// Keyed on PATH: one lookup per process, and a changed PATH (a test that empties it) gets a fresh lookup.
+let gitBin: { path: string | undefined; dir: string; bin: string } | undefined;
+/**
+ * Absolute path of git from PATH only (`where $PATH:` skips the current folder), so a git.exe planted in a repo root or
+ * the home folder never wins. `dir` is the folder the lookup runs in (home by default). A relative PATH entry is dropped:
+ * it would resolve against `dir`, where a planted git can sit.
+ */
+export function gitPath(dir: string = homedir()): string {
+  if (gitBin && gitBin.path === process.env.PATH && gitBin.dir === dir) return gitBin.bin;
+  // Not found: on Windows a bare 'git' would be looked up in the repo folder first, so name a file that cannot exist there
+  // (System32 is not user-writable); git calls then fail as they do with no git installed.
+  let bin = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cto-no-git.exe') : 'git';
+  const [file, args]: [string, string[]] = process.platform === 'win32' ? [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'where.exe'), ['$PATH:git.exe']] : ['/bin/sh', ['-c', 'command -v git']];
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  // Windows accepts an entry in double quotes; unquoted, it is checked like any other.
+  const absolute = (process.env[pathKey] ?? '').split(delimiter).map((p) => p.replace(/^"(.*)"$/, '$1')).filter((p) => isAbsolute(p)).join(delimiter);
+  try {
+    const out = execFileSync(file, args, { cwd: dir, env: { ...process.env, [pathKey]: absolute }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const hit = out.split(/\r?\n/).map((l) => l.trim()).find((l) => isAbsolute(l) && (process.platform !== 'win32' || /git\.exe$/i.test(l)));
+    if (hit) bin = hit;
+  } catch { /* no git on PATH: the fallback above */ }
+  gitBin = { path: process.env.PATH, dir, bin };
+  return bin;
+}
 
 export interface CtoConfig {
   sprint_goal: string;
@@ -51,6 +78,8 @@ export interface Brain {
    * brain holds a plain list of paths: no hashes, so only the first rule applies.
    */
   signoff_baseline?: Record<string, Record<string, string> | string[]>;
+  /** `cto dashboard done` records: the agent reported it wrote the answer at `where` (a `file:line`). Newest 200 kept. */
+  dashboard_done?: { id: string; where: string; at: string }[];
   decisions?: Decision[];
   /** Per session: when the user's last message arrived, and whether this turn was already told it runs long. */
   turn_start?: Record<string, { at: number; warned?: boolean }>;
@@ -334,9 +363,24 @@ function takeOver(lock: string, afterRename?: (aside: string) => void): void {
   try { unlinkSync(aside); } catch { /* gone */ }
 }
 
+/** A baseline entry as a map; the pre-0.12 list of paths has no hashes, so each path maps to ''. */
+export const baselineMap = (raw: Record<string, string> | string[] | undefined): Record<string, string> =>
+  Array.isArray(raw) ? Object.fromEntries(raw.map((f) => [f, ''])) : { ...raw };
+
 /**
- * Saves a brain read before a long wait (a Jev call): the fields other hooks write while it waits (reviews, review_start)
- * come from a fresh read, under the brain lock, so a record another hook wrote in the meantime is kept.
+ * Changes signoff_baseline on a fresh read under the brain lock. The only way it is written: saveKeeping keeps the disk's
+ * copy, so a hook holding an older brain cannot undo a sign or a newer baseline.
+ */
+export function updateBaseline(root: string, change: (b: NonNullable<Brain['signoff_baseline']>) => Brain['signoff_baseline']): void {
+  withBrainLock(root, () => {
+    const brain = loadBrain(root);
+    saveBrain(root, { ...brain, signoff_baseline: change({ ...brain.signoff_baseline }) });
+  });
+}
+
+/**
+ * Saves a brain read before a long wait (a Jev call): the fields other hooks write while it waits (reviews, review_start,
+ * signoff_baseline) come from a fresh read, under the brain lock, so a record another hook wrote in the meantime is kept.
  * shortcut: the other fields are still this hook's snapshot; a counter another hook bumps in the same window is lost.
  */
 export function saveKeeping(root: string, brain: Brain): void {
@@ -349,7 +393,7 @@ export function saveKeeping(root: string, brain: Brain): void {
     }
     // Written only when a copy has turn_start: a brain that never had one must not gain `turn_start: {}`.
     const kept = brain.turn_start || fresh.turn_start ? { turn_start } : {};
-    saveBrain(root, { ...brain, ...kept, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings });
+    saveBrain(root, { ...brain, ...kept, signoff_baseline: fresh.signoff_baseline, reviews: fresh.reviews, review_start: fresh.review_start, red: fresh.red, turn_warnings: fresh.turn_warnings, dashboard_done: fresh.dashboard_done });
   });
 }
 

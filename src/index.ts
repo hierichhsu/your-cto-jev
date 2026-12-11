@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentNames, agents, type AgentName } from './agents.js';
-import { applyCredentials, credentialsPath, findRoot, loadConfig, loadCredentials, loadPrefs, modelsPrefs, saveCredentials, savePrefs } from './brain.js';
+import { applyCredentials, credentialsPath, findRoot, gitPath, loadConfig, loadCredentials, loadPrefs, modelsPrefs, saveCredentials, savePrefs } from './brain.js';
 import { DEFAULT_ORDER, providerOrder, providers } from './api.js';
 import { agentEdit, agentGuard, agentMenu, agentPost, agentPre, agentPrompt, agentReply, agentStop, gitCommit, gitPush, recordReview, stagedDiff } from './hooks.js';
 import { checkUpdate, currentVersion, runUpdate } from './update.js';
@@ -147,7 +147,7 @@ if (args[0] === '--hook' && args[1]) {
     let setUp = true;
     // isSetUp runs git with --path-format, which git < 2.31 rejects (same case the post-update refresh skips).
     try { setUp = !root || isSetUp(root); } catch {
-      console.error(t(lang, 'refresh_old_git', { version: spawnSync('git', ['--version'], { encoding: 'utf8' }).stdout?.trim() || '?' }));
+      console.error(t(lang, 'refresh_old_git', { version: spawnSync(gitPath(), ['--version'], { encoding: 'utf8' }).stdout?.trim() || '?' }));
       process.exit(1);
     }
     if (!setUp) { console.log(t(lang, 'refresh_none')); process.exit(0); }
@@ -305,6 +305,33 @@ if (args[0] === '--hook' && args[1]) {
   const r = await doctor(process.cwd(), lang);
   console.log(r.lines.join('\n'));
   process.exitCode = r.code;
+} else if (args[0] === 'dashboard') {
+  // sign and done return a message and an exit code; the code is what the plugin reads.
+  const { dashboardData, dashboardDone, dashboardSign } = await import('./dashboard.js');
+  const sub = args[1];
+  // Outside a repo the cwd stands in as root: sign checks the agent shell first, and both refuse what is not in the repo.
+  const root = gitRoot(process.cwd()) ?? process.cwd();
+  // `--json` and `--pending` take either order, and nothing else sits in those two slots.
+  const json = args.includes('--json') && args.slice(1, 3).every((a) => a === '--json' || a === '--pending');
+  if (json) {
+    console.log(JSON.stringify(dashboardData(process.cwd(), { pending: args.includes('--pending') })));
+  } else if ((sub === 'sign' || sub === 'done') && args.length === 4) {
+    const r = sub === 'sign' ? dashboardSign(root, args[2], args[3]) : dashboardDone(root, args[2], args[3]);
+    (r.code ? process.stderr : process.stdout).write(r.message + '\n');
+    process.exitCode = r.code;
+  } else {
+    process.stderr.write('usage: cto dashboard --json [--pending] | cto dashboard sign <path> <hash> | cto dashboard done <id> <where>\n');
+    process.exitCode = 1;
+  }
+} else if (args[0] === 'shots-dir') {
+  const root = gitRoot(process.cwd());
+  if (!root) {
+    process.stderr.write(t(lang, 'setup_not_git') + '\n');
+    process.exitCode = 1;
+  } else {
+    const { shotsDir } = await import('./dashboard.js');
+    console.log(shotsDir(root));
+  }
 } else if (args[0] === '--version' || args[0] === '-v') {
   console.log(currentVersion());
 } else {

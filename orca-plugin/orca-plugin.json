@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 2,
+  "id": "cto-jev",
+  "name": "cto",
+  "version": "0.26.0",
+  "description": "cto's dashboard: what needs your answer across worktrees, sign-offs, and agent status.",
+  "engines": {
+    "orca": ">=1.4.302"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [{ "id": "sidebar", "title": "cto", "icon": "bell", "entry": "src/panel.tsx", "ui": "components" }],
+    "events": [{ "on": "agent.status.changed" }, { "on": "workspace.created" }, { "on": "workspace.changed" }, { "on": "workspace.removed" }],
+    "customEditors": [
+      { "id": "cto", "title": "cto", "filenames": ["INDEX.md"], "entry": "src/editor.tsx", "priority": "default", "frame": "isolated" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:send" }
+  ]
+}

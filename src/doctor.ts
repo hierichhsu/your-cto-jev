@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agents } from './agents.js';
 import { probeProvider, providerOrder, providers } from './api.js';
-import { loadBrain, loadConfig, loadCredentials } from './brain.js';
+import { gitPath, loadBrain, loadConfig, loadCredentials } from './brain.js';
 import { flowIssues, issueTotal } from './brief.js';
 import { AGENT_TIMEOUT_MS } from './hooks.js';
 import { t, type Lang } from './i18n.js';
@@ -20,7 +20,7 @@ function hint(provider: string, status: string): string {
 }
 
 const isTracked = (root: string, p: string) => {
-  try { execFileSync('git', ['ls-files', '--error-unmatch', p], { cwd: root, stdio: 'ignore' }); return true; } catch { return false; }
+  try { execFileSync(gitPath(), ['ls-files', '--error-unmatch', p], { cwd: root, stdio: 'ignore' }); return true; } catch { return false; }
 };
 
 /** One screen answering "is cto actually working here?". Exit 1 when it is not. */
@@ -65,7 +65,7 @@ export async function doctor(cwd: string, lang: Lang, slowMs = AGENT_TIMEOUT_MS)
 
   // Current repository
   let root: string | undefined;
-  try { root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not a repo */ }
+  try { root = execFileSync(gitPath(), ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not a repo */ }
   if (!root) {
     L.push('', t(lang, 'doc_no_repo'));
   } else {

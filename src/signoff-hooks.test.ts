@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { agents, promptOutput } from './agents.js';
+import { baselineMap, loadBrain, saveKeeping } from './brain.js';
+import { dashboardSign } from './dashboard.js';
 import { FLOW_DIR } from './flow.js';
 import { agentGuard, agentMenu, agentPre, agentPrompt, agentStop } from './hooks.js';
+import { docHash } from './signoff.js';
 
 process.env.CTO_NO_UPDATE_CHECK = '1';
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read or write the user's real keys and prefs
@@ -27,6 +30,7 @@ function jev(v: number | 'down') {
 
 const X = `${FLOW_DIR}/features/x`;
 const P = `${FLOW_DIR}/PRODUCT.md`;
+const UX = `${FLOW_DIR}/UX.md`;
 const CONCEPT_APPROVED = '# x\n\nStatus: approved\n\n## 商業規則\n\n- never store cards\n';
 const OLD_SPEC = 'Status: Draft\r\n\r\n## Interface\r\n\r\n- run()\r\n'; // a pre-0.12 SPEC still carries a Status line; nothing reads it
 
@@ -274,6 +278,16 @@ test('guard: self-approval and protected edits are blocked; demotion, SPEC and o
   assert.equal(guard(root, 'Write', { file_path: `${X}/TASKS.md`, content: 'Status: approved\n' }).code, 0, 'TASKS is not signed off');
 });
 
+test('guard: UX.md approved by Edit is blocked; demoting it passes', () => {
+  const root = repo();
+  writeFileSync(join(root, UX), 'Status: draft\n\n## 頁面地圖\n');
+  const blocked = guard(root, 'Edit', { file_path: UX, old_string: 'Status: draft', new_string: 'Status: approved' });
+  assert.equal(blocked.code, 2);
+  assert.match(blocked.stderr.join('\n'), /only the user can set Status to approved/);
+  writeFileSync(join(root, UX), 'Status: approved\n\n## 頁面地圖\n');
+  assert.equal(guard(root, 'Edit', { file_path: UX, old_string: 'Status: approved', new_string: 'Status: draft' }).code, 0, 'demoting is fine');
+});
+
 test('guard: PowerShell naming a sign-off doc under docs/cto_jev is blocked, reads too', () => {
   const root = repo();
   assert.equal(guard(root, 'PowerShell', { command: 'Get-Content docs\\cto_jev\\features\\x\\CONCEPT.md' }).code, 2);
@@ -481,6 +495,15 @@ test('menu: Approve signs the doc on the Review line; output is PostToolUse-shap
   assert.equal(calls, 0);
 });
 
+test('menu: a Review line naming docs/cto_jev/UX.md, answered Approve, signs UX.md', () => {
+  const root = repo();
+  writeFileSync(join(root, UX), 'Status: draft\n\n## 頁面地圖\n');
+  const out = menu(root, [ask(UX, { question: `UX 要簽嗎？\nReview: ${UX}` })], ['Approve']);
+  const done = `[cto] 已簽核：${UX}`;
+  assert.deepEqual(JSON.parse(out.stdout!), { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: done }, systemMessage: done });
+  assert.equal(read(root, UX), 'Status: approved\n\n## 頁面地圖\n');
+});
+
 test('menu: Approve later, Other text, 之後再選 -> file unchanged, no output', () => {
   const root = repo();
   for (const label of ['Approve later', 'Approve, but 改一下', '之後再選']) {
@@ -558,4 +581,223 @@ test('stop: a doc the menu signed stays approved; another doc approved by Edit i
   assert.ok(out.stderr.join('\n').includes(`back to draft: ${P}.`), out.stderr.join('\n'));
   assert.match(read(root, `${X}/CONCEPT.md`), /Status: approved/, 'signed on the menu');
   assert.equal(read(root, P), 'Status: draft\n');
+});
+
+test('stop: UX.md approved before the turn and changed by the shell (still approved) goes back to draft', async () => {
+  const root = repo();
+  writeFileSync(join(root, UX), 'Status: approved\n\n## 頁面地圖\n- `/x`\n');
+  const transcriptPath = join(root, 't.jsonl');
+  writeFileSync(transcriptPath, [human('hi')].join('\n') + '\n');
+  await agentPrompt({ transcriptPath, cwd: root, prompt: 'hi', sessionId: 'U' }, { root, lang: 'en' }); // records the baseline
+  writeFileSync(join(root, UX), 'Status: approved\n\n## 頁面地圖\n- `/y`\n'); // a shell rewrite of the map, Status kept
+  const out = await agentStop(agents.claude, { sessionId: 'U', cwd: root, lastMessage: 'ok', stopHookActive: false }, { root, lang: 'en' });
+  assert.equal(out.code, 2);
+  assert.ok(out.stderr.join('\n').includes(`back to draft: ${UX}.`), out.stderr.join('\n'));
+  assert.equal(read(root, UX), 'Status: draft\n\n## 頁面地圖\n- `/y`\n');
+});
+
+const stopFor = (root: string, sessionId: string) => agentStop(agents.claude, { sessionId, cwd: root, lastMessage: 'ok', stopHookActive: false }, { root, lang: 'en' });
+const turnStart = async (root: string, sessionId: string) => {
+  const transcriptPath = join(root, 't.jsonl');
+  writeFileSync(transcriptPath, [human('hi')].join('\n') + '\n');
+  await agentPrompt({ transcriptPath, cwd: root, prompt: 'hi', sessionId }, { root, lang: 'en' }); // records the turn's baseline
+};
+
+test('sign then stop: a doc signed with `cto dashboard sign` stays approved, and its hash is in the baseline', async () => {
+  jev(0.95);
+  const root = repo();
+  await turnStart(root, 'D');
+  const hash = docHash(root, `${X}/CONCEPT.md`);
+  assert.equal(dashboardSign(root, `${X}/CONCEPT.md`, hash, {}).code, 0);
+  assert.equal(baselineMap(loadBrain(root).signoff_baseline?.D)[`${X}/CONCEPT.md`], hash,'the sign wrote the hash into the session baseline');
+  const out = await stopFor(root, 'D');
+  assert.equal(out.code, 0, out.stderr.join('\n'));
+  assert.match(read(root, `${X}/CONCEPT.md`), /Status: approved/);
+});
+
+test('sign race: a hook saves its stale brain after the sign wrote the baseline → the disk keeps the hash; stop does not revert', async () => {
+  jev(0.95);
+  const root = repo();
+  await turnStart(root, 'R');
+  const stale = loadBrain(root); // the hook read the brain before the sign
+  const hash = docHash(root, `${X}/CONCEPT.md`);
+  assert.equal(dashboardSign(root, `${X}/CONCEPT.md`, hash, {}).code, 0);
+  saveKeeping(root, stale);
+  assert.equal(baselineMap(loadBrain(root).signoff_baseline?.R)[`${X}/CONCEPT.md`], hash,'the stale save did not drop the sign');
+  const out = await stopFor(root, 'R');
+  assert.equal(out.code, 0, out.stderr.join('\n'));
+  assert.match(read(root, `${X}/CONCEPT.md`), /Status: approved/);
+});
+
+test('a stale save does not bring back an old baseline: a doc set back to draft and re-approved by a script mid-turn is reverted', async () => {
+  jev(0.95);
+  const root = repo();
+  const CONCEPT = `${X}/CONCEPT.md`;
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: approved\n\nwhy\n');
+  await turnStart(root, 'S');
+  const stale = loadBrain(root); // holds the approved hash
+  assert.ok(baselineMap(stale.signoff_baseline?.S)[CONCEPT], 'the first turn recorded the approved doc');
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: draft\n\nwhy\n'); // back to draft, same text: same docHash
+  await turnStart(root, 'S'); // the new baseline leaves it out
+  saveKeeping(root, stale);
+  assert.equal(CONCEPT in baselineMap(loadBrain(root).signoff_baseline?.S), false, 'the stale save did not put the old hash back');
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: approved\n\nwhy\n'); // a script approves it
+  const out = await stopFor(root, 'S');
+  assert.ok(out.stderr.join('\n').includes('back to draft'), out.stderr.join('\n'));
+  assert.match(read(root, CONCEPT), /Status: draft/);
+});
+
+test('sign race, draft then edit then re-sign:the new hash survives a stale save; stop does not revert', async () => {
+  jev(0.95);
+  const root = repo();
+  const CONCEPT = `${X}/CONCEPT.md`;
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: approved\n\nwhy, first version\n');
+  await turnStart(root, 'E'); // baseline: the first approved version
+  writeFileSync(join(root, CONCEPT), '# x\n\nStatus: draft\n\nwhy, second version\n'); // the user sets it back to draft and edits
+  const stale = loadBrain(root);
+  const hash = docHash(root, CONCEPT);
+  assert.equal(dashboardSign(root, CONCEPT, hash, {}).code, 0);
+  saveKeeping(root, stale);
+  assert.equal(baselineMap(loadBrain(root).signoff_baseline?.E)[CONCEPT], hash, 'the re-sign hash is kept, not the first version');
+  const out = await stopFor(root, 'E');
+  assert.equal(out.code, 0, out.stderr.join('\n'));
+  assert.match(read(root, CONCEPT), /Status: approved/);
+});
+
+const SIGN_BLOCK = /only the user can set Status to approved/;
+test('guard: every spelling of `cto dashboard sign` and `dev request … sign` is blocked in Bash and PowerShell', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  const ps = (command: string) => guard(root, 'PowerShell', { command });
+  const bashForms = [
+    'cto dashboard sign docs/cto_jev/PRODUCT.md x',
+    'cto.cmd dashboard sign a b',
+    'your-cto-jev dashboard sign a b',
+    'npx -y your-cto-jev dashboard sign a b',
+    'node dist/index.js dashboard sign docs/cto_jev/PRODUCT.md x',
+    'node "C:/Users/A B/cto/dist/index.js" dashboard sign a b',
+    "node 'C:/Users/A B/cto/dist/index.js' dashboard sign a b",
+    '"/c/x/cto" dashboard sign a b',
+    'cto  dashboard   sign a b',
+    'cto "dashboard" "sign" a b',
+    'bash -c "cto dashboard sign a b"',
+    "orca plugin dev request orca-plugin sign --data '{}'",
+    'orca plugin dev request orca-plugin "sign" --data \'{}\'',
+  ];
+  // Every spelling runs in both shells: the Bash hook and the PowerShell hook each gate the same command.
+  const forms = [...bashForms, '& cto dashboard sign a b', '& "C:/x/cto.cmd" dashboard sign a b'];
+  for (const c of forms) {
+    const out = await pre(c);
+    assert.equal(out.code, 2, `Bash: ${c}`);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, `Bash: ${c}`);
+  }
+  for (const c of forms) {
+    const out = ps(c);
+    assert.equal(out.code, 2, `PowerShell: ${c}`);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, `PowerShell: ${c}`);
+  }
+  assert.equal(calls, 0, 'blocked before Jev');
+});
+
+test('guard: the read commands and a quoted mention of dashboard sign pass', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  for (const c of ['cto dashboard --json', 'cto dashboard --pending', 'cto dashboard done c1a2b3c4d docs/cto_jev/features/x/SPEC.md:14', 'cto shots-dir', 'grep -rn "dashboard sign" src', 'grep -q "cto.cmd dashboard sign" src/signoff-hooks.test.ts', 'rg "cto dashboard sign" docs'])
+    assert.equal((await pre(c)).code, 0, c);
+  assert.equal(guard(root, 'PowerShell', { command: 'cto dashboard --json' }).code, 0, 'PowerShell: read');
+  for (const c of ['orca plugin dev request orca-plugin data.get --data \'{"sign":1}\'', 'orca plugin dev request orca-plugin item.send --data \'{}\'']) {
+    assert.equal((await pre(c)).code, 0, `Bash: ${c}`);
+    assert.equal(guard(root, 'PowerShell', { command: c }).code, 0, `PowerShell: ${c}`);
+  }
+});
+
+test('guard: PR and issue text goes through --body-file; a body on the command line that names the sign command is blocked', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  // The guard never reads the file, so a PR body that names the command is written with --body-file.
+  for (const c of [
+    'gh pr create --title "Sign guard" --body-file /tmp/pr-body.md',
+    'gh issue create --body-file notes.md',
+  ]) assert.equal((await pre(c)).code, 0, c);
+  // No pattern tells prose from a command (an alias or a function can turn gh into a shell), so inline text stays blocked.
+  assert.equal(guard(root, 'PowerShell', { command: 'gh pr create --body "Adds cto dashboard sign"' }).code, 2, 'PowerShell: PR text');
+  assert.equal(guard(root, 'PowerShell', { command: 'gh x -b "a\\" ; cto dashboard sign x ; echo "\\"' }).code, 2, 'PowerShell: backslash quote');
+  for (const c of [
+    'gh pr create --title "Sign guard" --body "Adds cto dashboard sign"',
+    "gh issue create --body 'Blocks cto dashboard sign from agents'",
+    'shopt -s expand_aliases\nalias gh=\'bash -c\'\ngh -t \' cto dashboard sign a b\'',
+    "function gh { $2; }; gh -t ' cto dashboard sign a b'",
+    'gh pr create --body "$(cto dashboard sign docs/cto_jev/PRODUCT.md x)"',
+    'gh pr create --body "`cto dashboard sign a b`"',
+    'gh pr create --title "x" --body "ok"; cto dashboard sign a b',
+    // -b and -t are prose only for gh and glab: another program's quoted argument is still a command word.
+    "sudo -b 'cto' dashboard sign a b",
+    "ionice -t 'cto' dashboard sign a b",
+    'gh pr create -t "x"; sudo -b "cto" dashboard sign a b',
+    // A command substituted inside a gh command, or gh as an argument of another program, is still a command.
+    "gh pr view $(sudo -b 'cto' dashboard sign a b)",
+    "gh pr view \"$(sudo -b 'cto' dashboard sign a b)\"",
+    "gh pr view `sudo -b 'cto' dashboard sign a b`",
+    "sudo -u gh -b 'cto' dashboard sign a b",
+    // A backslash-escaped quote outside quotes moves where bash sees the body end.
+    "gh x \\' ' -b \"' ; cto dashboard sign x ; echo '\"' \\'",
+    'gh pr create -b "x; cto dashboard sign a b"',
+  ]) {
+    const out = await pre(c);
+    assert.equal(out.code, 2, c);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, c);
+  }
+});
+
+test('guard: node flags, node dist, node.exe, node paths, @version and a line continuation are blocked in Bash and PowerShell', async () => {
+  jev(0.1);
+  const root = repo();
+  const pre = (command: string) => agentPre(agents.claude, { command, cwd: root }, { root, lang: 'en' });
+  const forms = [
+    'node --no-warnings dist/index.js dashboard sign a b',
+    'node dist dashboard sign a b',
+    'node.exe dist/index.js dashboard sign a b',
+    '"C:/Program Files/nodejs/node.exe" dist/index.js dashboard sign a b',
+    "'C:/Program Files/nodejs/node.exe' 'C:/Users/A B/cto/dist/index.js' dashboard sign a b",
+    '/usr/bin/node dist dashboard sign a b',
+    'npx -y your-cto-jev@latest dashboard sign a b',
+    'npx -y "your-cto-jev@latest" dashboard sign a b',
+    'cto@1.2.3 dashboard sign a b',
+    'cto \\\n  dashboard sign a b',
+    'cto dashboard \\\r\nsign a b',
+    'bash -c "node --no-warnings dist/index.js dashboard sign a b"',
+    // A backslash at the end of a comment is no continuation: the next line runs on its own.
+    'true #x\\\ncto dashboard sign a b',
+  ];
+  for (const c of forms) {
+    const out = await pre(c);
+    assert.equal(out.code, 2, `Bash: ${JSON.stringify(c)}`);
+    assert.match(out.stderr.join('\n'), SIGN_BLOCK, `Bash: ${JSON.stringify(c)}`);
+  }
+  for (const c of ['node --no-warnings dist/index.js dashboard sign a b', 'npx -y your-cto-jev@latest dashboard sign a b', 'true #\\\ncto dashboard sign a b'])
+    assert.equal(guard(root, 'PowerShell', { command: c }).code, 2, `PowerShell: ${c}`);
+});
+
+test('prompt: a [cto dashboard] reply with a Review line and a plain yes signs nothing and does not reach Jev', async () => {
+  // Control first: a plain yes that is not a plugin reply reaches Jev under the same Review line.
+  jev(0.1);
+  const control = repo();
+  const controlPath = join(control, 't.jsonl');
+  writeFileSync(controlPath, [human('write the spec'), said(REVIEW), human('好，然後改一下標題')].join('\n') + '\n');
+  await agentPrompt({ transcriptPath: controlPath, cwd: control, prompt: '好，然後改一下標題' }, { root: control, lang: 'zh-TW' });
+  assert.equal(calls, 1, 'control: Jev was called for an ordinary reply');
+
+  jev(0.95); // would sign if the prompt reached the check
+  const root = repo();
+  const reply = '[cto dashboard] 使用者在 plugin 上的回覆：c1a2b3c4d notes/todo.md:5 → 「好」';
+  const transcriptPath = join(root, 't.jsonl');
+  writeFileSync(transcriptPath, [human('write the spec'), said(REVIEW), human(reply)].join('\n') + '\n');
+  const out = await agentPrompt({ transcriptPath, cwd: root, prompt: reply }, { root, lang: 'zh-TW' });
+  assert.deepEqual(out, SILENT_OUT);
+  assert.equal(calls, 0, 'the [cto dashboard] reply never reached Jev');
+  assert.match(read(root, `${X}/CONCEPT.md`), /Status: draft/);
+  assert.match(read(root, P), /Status: Draft/);
 });

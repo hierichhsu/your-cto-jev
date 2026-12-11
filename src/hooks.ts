@@ -11,9 +11,9 @@ import { agentNames, agents, hookCommand, promptOutput, type Agent, type GuardIn
 import { ACCEPT, acceptValue, BOX, droppedUnreported, isCodeFile, isDropped, isManual, isManualAccept, isNoRed, lookText, taskId, taskName, reviewMessage, tickedItems, tickedKey, turnActions, turnCounts, turnState } from './turn.js';
 import { shellRemoves, shellWrites } from './shellwrites.js';
 import { isCodeFile as isCountedCode } from './tests.js';
-import { afterEdit, guardVerdict, powershellHitsSignoffDoc, protectedText, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffState } from './signoff.js';
+import { afterEdit, docHash, docName, guardVerdict, powershellHitsSignoffDoc, reviewLineCount, reviewPaths, shellWritesSignoffDoc, signoffDoc, signoffDocPaths, signoffState } from './signoff.js';
 import { evaluate, providerOrder, providers, type EvalResult } from './api.js';
-import { DECISIONS_KEPT, DECISION_STATE_CHARS, claimTurnWarning, freshErrors, loadBrain, loadConfig, saveBrain, saveKeeping, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
+import { DECISIONS_KEPT, DECISION_STATE_CHARS, baselineMap, claimTurnWarning, freshErrors, gitPath, loadBrain, loadConfig, saveBrain, saveKeeping, updateBaseline, withBrainLock, type Brain, type CtoConfig, type Decision, type RecentError } from './brain.js';
 import { chunkDiff, filterDiff, pool, splitFiles } from './diff.js';
 import { personaDict, t, type Lang } from './i18n.js';
 import { maskDiff, maskSensitiveState } from './masker.js';
@@ -299,7 +299,7 @@ function approvalNotes(chunk: string, approved: { line: string; paths: string[] 
 // Pinned diff format: user config (noprefix, color.diff=always, external diff, textconv) would break parsing and masking.
 export const DIFF_ARGS = ['diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
 export const stagedDiff = (cwd: string) =>
-  execFileSync('git', DIFF_ARGS, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  execFileSync(gitPath(), DIFF_ARGS, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 
 /** Uncommitted changes (staged and not) to tracked markdown files, for checklist ticks. Empty outside git or before the first commit. */
 /** How long a recorded turn base stays valid: longer than any one agent turn, shorter than a gap between sessions. */
@@ -307,13 +307,13 @@ export const TURN_BASE_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** `commit` still exists and is an ancestor of HEAD (not amended or rebased away). */
 function isAncestor(cwd: string, commit: string): boolean {
-  try { execFileSync('git', ['merge-base', '--is-ancestor', commit, 'HEAD'], { cwd, stdio: 'ignore' }); return true; } catch { return false; }
+  try { execFileSync(gitPath(), ['merge-base', '--is-ancestor', commit, 'HEAD'], { cwd, stdio: 'ignore' }); return true; } catch { return false; }
 }
 
 /** Markdown changes from `base` (default HEAD) to the working tree: committed since `base` and uncommitted alike. */
 export function planDiff(cwd: string, base = 'HEAD'): string {
   try {
-    return execFileSync('git', ['diff', base, ...DIFF_ARGS.slice(2), '--', '*.md', '*.mdx'],
+    return execFileSync(gitPath(), ['diff', base, ...DIFF_ARGS.slice(2), '--', '*.md', '*.mdx'],
       { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { return ''; }
 }
@@ -410,7 +410,7 @@ const REVIEW_MD_CHARS = 4000;
 
 // Every path here is relative to root (ls-files runs there; diff uses --relative), so a root below the git top still matches.
 const git = (root: string, args: string[], input?: string) =>
-  execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
+  execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024, input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
 const gitList = (root: string, args: string[]) => git(root, args).split('\0').filter(Boolean);
 const LINK = /^1[26]0000$/; // symlink (120000) or submodule (160000): no file bytes to compare, on either side of the hash
 
@@ -884,7 +884,30 @@ async function sessionNotice(brain: Brain, sessionId: string | undefined, lang: 
 // agent and models too: a forged SubagentStop payload would record a review nobody ran.
 const FORGED_HOOK = /--hook\s+["']?(?:claude|cursor|gemini|codex)-(?:menu|prompt|agent|models)\b/;
 // noMessages blanks what follows any -m flag, so `bash -cm "…"` would hide its command: the sh -c text is checked as well.
-const forgedHook = (text: string) => FORGED_HOOK.test(noMessages(text)) || innerCommands(text).some((c) => FORGED_HOOK.test(c));
+// `cto dashboard sign` is the plugin's Approve button; the same call from the shell is a self-approval. This guard catches
+// the common shortcuts and is not a security boundary: the env check in dashboardSign (agent markers) is the second line.
+// Caught: the program by name, with a path (quoted paths may hold spaces), .cmd/.ps1, @version (`npx your-cto-jev@latest`);
+// node or node.exe, with flags, a path, or a dist folder; any quoting or spacing of the words; a backslash-newline continuation.
+// Not caught (SPEC limits): quotes inside a word, variables, xargs, `npx tsx src/index.ts`, PowerShell Start-Process, and a
+// program name built by a substitution. A quoted program must close right after its name, so `grep "cto.cmd dashboard sign"` does not match.
+// shortcut: a quoted string with a space before `cto` (`echo "x cto dashboard sign"`) is still blocked; reword it.
+const CTO_NAME = String.raw`(?:cto(?:\.cmd|\.ps1)?|your-cto-jev)(?:@[^\s"';&|]*)?`;
+const NODE = String.raw`(?:"(?:[^"\n]*[\\/])?node(?:\.exe)?"|'(?:[^'\n]*[\\/])?node(?:\.exe)?'|(?:[^\s;&|"']*[\\/])?node(?:\.exe)?)`;
+// The script: an index.js, or the dist folder that node runs as its index.js.
+const NODE_ENTRY = String.raw`(?:"[^"\n]*(?:index\.js|dist)"|'[^'\n]*(?:index\.js|dist)'|[^\s;&|"']*(?:index\.js|dist))`;
+const DASHBOARD_SIGN = new RegExp(String.raw`(?:^|[\s;&|(\`])(?:"(?:[^"\n]*[\\/])?${CTO_NAME}"|'(?:[^'\n]*[\\/])?${CTO_NAME}'|(?:[^\s;&|"']*[\\/])?${CTO_NAME}`
+  + String.raw`|${NODE}(?:\s+-\S+)*\s+${NODE_ENTRY})\s+["']?dashboard["']?\s+["']?sign\b`, 'i');
+// The plugin's own sign handler, called directly through `orca plugin dev request`.
+const PLUGIN_SIGN = /\bdev\s+request\s+\S+\s+["']?sign["']?(?:\s|$)/;
+const selfSign = (s: string) => DASHBOARD_SIGN.test(s) || PLUGIN_SIGN.test(s);
+// Both the raw text and the text with backslash-newlines joined: a continuation joins lines, but a backslash at the end of
+// a comment (or in PowerShell) does not, so the next line runs on its own.
+// PR and issue text is not blanked: no pattern tells prose from a command (an alias or function can turn gh into a shell),
+// so a body that names the sign command is blocked; write it with --body-file, which the guard never reads.
+const forgedHook = (raw: string) => [raw, raw.replace(/\\\r?\n/g, '')].some((text) => {
+  const outer = noMessages(text);
+  return FORGED_HOOK.test(outer) || selfSign(outer) || innerCommands(text).some((c) => FORGED_HOOK.test(c) || selfSign(c));
+});
 // cto's own state: the brain holds the review records, .cto.json the review_gate switch. Obvious paths only.
 // shortcut: `git checkout`/`git restore` of .cto.json pass (shellWrites names no target, PowerShell exempts git); the user sees it in git.
 const BRAIN_FILE = /(^|[\\/])\.cto-brain\.json$/i;
@@ -1055,7 +1078,7 @@ const skipEnv = (command: string) => blankQuoted(noMessages(command)).split(/&&|
   (GIT_CONFIG_ENV.test(s) || (GIT_REDIRECT_ENV.test(s) && /\bgit\b[^;&|\n]*\bcommit\b/.test(s)) || /\bHUSKY\s*=\s*["']?0\b/i.test(s)) && !/\bgit\s+config\s+(?:(?:--get\S*|--list|-l)(?=\s|$)|core\.hookspath\s*$)/i.test(s));
 /** git's alias value for a name, or '' (an alias such as `git ci` can be commit). */
 function gitAlias(root: string, name: string): string {
-  try { return execFileSync('git', ['config', '--get', `alias.${name}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+  try { return execFileSync(gitPath(), ['config', '--get', `alias.${name}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 }
 const BUILTIN = new Set(('add am apply archive bisect blame branch bundle cat-file checkout cherry cherry-pick clean clone commit config describe diff ' +
   'fetch for-each-ref format-patch gc grep hash-object help init log ls-files ls-remote ls-tree maintenance merge mv notes pull push range-diff ' +
@@ -1243,7 +1266,7 @@ export async function agentPre(agent: Agent, input: PreInput, { root, lang, now 
   // A turn interrupted without a stop event leaves its base behind; one older than TURN_BASE_TTL_MS belongs to it.
   if (/\bgit\b[^;&|]*\bcommit\b/.test(command) && (!kept || at - kept.at > TURN_BASE_TTL_MS)) {
     try {
-      const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      const head = execFileSync(gitPath(), ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       const others = Object.entries(brain.turn_base ?? {}).filter(([k, b]) => k !== turnKey && at - b.at <= TURN_BASE_TTL_MS);
       brain.turn_base = Object.fromEntries([...others.slice(-20), [turnKey, { head, at }]]);
     } catch { /* no commit yet: the plain HEAD diff covers it */ }
@@ -1344,19 +1367,12 @@ export function longTurn(root: string, brain: Brain, input: PreInput, cfg: CtoCo
 /** What the user has signed off as this turn starts; the stop check reverts anything approved beyond it. */
 function recordBaseline(input: PromptInput, { root }: Env) {
   if (!input.sessionId || !existsSync(join(root, FLOW_DIR))) return;
-  const brain = loadBrain(root);
-  const kept = Object.entries(brain.signoff_baseline ?? {}).filter(([k]) => k !== input.sessionId).slice(-20);
-  brain.signoff_baseline = Object.fromEntries([...kept, [input.sessionId, Object.fromEntries(approvedDocs(root).map((f) => [f, docHash(root, f)]))]]);
-  saveKeeping(root, brain);
+  // Read inside the lock: `cto dashboard sign` holds it from its baseline write to the doc's flip.
+  updateBaseline(root, (b) => Object.fromEntries([...Object.entries(b).filter(([k]) => k !== input.sessionId).slice(-20),
+    [input.sessionId!, Object.fromEntries(approvedDocs(root).map((f) => [f, docHash(root, f)]))]]));
 }
 
-const signoffDocPaths = (root: string) => [
-  ...['PRODUCT.md', 'ARCHITECTURE.md'].map((f) => `${FLOW_DIR}/${f}`),
-  ...listFeatures(root).map((s) => `${FLOW_DIR}/features/${s}/CONCEPT.md`),
-];
 const approvedDocs = (root: string) => signoffDocPaths(root).filter((f) => docStatus(readOr(join(root, f))) === 'approved');
-/** The signed content: everything but the Status line, which draft -> edit -> approved round trips change and restore. */
-const docHash = (root: string, f: string) => createHash('sha256').update(protectedText(readOr(join(root, f)))).digest('hex');
 
 /**
  * At stop: a sign-off doc approved during the turn, but not by the sign-off hook (a glob, a variable, a script the
@@ -1371,7 +1387,7 @@ const docHash = (root: string, f: string) => createHash('sha256').update(protect
 function revertSelfSigned(root: string, sessionId: string | undefined): string[] {
   const raw = sessionId ? loadBrain(root).signoff_baseline?.[sessionId] : undefined;
   if (!raw) return [];
-  const baseline: Record<string, string> = Array.isArray(raw) ? Object.fromEntries(raw.map((f) => [f, ''])) : raw;
+  const baseline = baselineMap(raw);
   const changed = (f: string) => !(f in baseline) || (baseline[f] !== '' && baseline[f] !== docHash(root, f));
   const reverted: string[] = [];
   for (const f of approvedDocs(root).filter(changed)) {
@@ -1392,7 +1408,6 @@ const SHORT_YES = new RegExp(`^${YES}${PARTICLE}${END}$`, 'iu');
 // The yes word (and its particle) must end at a separator: "好像少了一個欄位" opens with 好 but is no yes.
 const LEADING_YES = new RegExp(`^${YES}${PARTICLE}(?=[\\s,，、.。!！~;；:：]|$)`, 'iu');
 const NAMED_YES = [new RegExp(`^(.+?)[\\s,，、]*${YES}${END}$`, 'iu'), new RegExp(`^${YES}[\\s,，、]+(.+?)${END}$`, 'iu')];
-const docName = (f: string) => (f.endsWith('/CONCEPT.md') ? f.split('/').at(-2)! : f.split('/').at(-1)!.replace(/\.md$/, '')).toLowerCase();
 // Alone, "all" and "全部" mean every listed draft ("ok all"). "都" is only filler next to names ("imports 跟 catalog 都 ok"):
 // a bare "都可以" may answer another question ("A or B?"), so it goes to Jev, which reads the whole message.
 const ALL = new Set(['all', '全部']);
@@ -1416,7 +1431,8 @@ const SIGN_ASK = /簽核|\bsign/i;
 async function signoffReply(input: PromptInput, { root, lang, now }: Env): Promise<HookOutput> {
   if (!existsSync(join(root, FLOW_DIR)) || !input.transcriptPath) return SILENT;
   // A background agent's report arrives as a prompt; its text is agent output, never the user's agreement.
-  if (/^\s*<task-notification>/.test(input.prompt)) return SILENT;
+  // The plugin's replies arrive as [cto dashboard] text: a yes in them signs nothing, only the Approve button does.
+  if (/^\s*(?:<task-notification>|\[cto dashboard\])/.test(input.prompt)) return SILENT;
   const review = reviewMessage(input.transcriptPath, input.prompt);
   if (!review) return SILENT;
   // A plain yes to a sign-off reminder that dropped the Review: line signs nothing; say so instead of staying silent.
@@ -1449,7 +1465,7 @@ async function signoffReply(input: PromptInput, { root, lang, now }: Env): Promi
 }
 
 /** Sets every file to approved, or none when one is no longer a draft; the output in the given hook event's shape. */
-function signDocs(root: string, lang: Lang, files: string[], event?: string): { signed: string[]; out: HookOutput } {
+export function signDocs(root: string, lang: Lang, files: string[], event?: string): { signed: string[]; out: HookOutput } {
   // Jev took a while: sign only if every file is still a draft now.
   const texts = files.map((f) => readOr(join(root, f)));
   if (texts.some((x) => docStatus(x) !== 'draft')) return { signed: [], out: SILENT };
@@ -1495,14 +1511,13 @@ export function agentMenu(input: MenuInput, { root, lang }: Env): HookOutput {
   if (!files.size) return SILENT;
   const { signed, out } = signDocs(root, lang, [...files], 'PostToolUse');
   // Only these join the turn's baseline; anything else approved this turn is still reverted at stop.
-  const brain = loadBrain(root);
-  const raw = input.sessionId ? brain.signoff_baseline?.[input.sessionId] : undefined;
-  if (raw && signed.length) {
-    const base: Record<string, string> = Array.isArray(raw) ? Object.fromEntries(raw.map((f) => [f, ''])) : { ...raw };
+  const sid = input.sessionId;
+  if (sid && signed.length) updateBaseline(root, (b) => {
+    if (!b[sid]) return b;
+    const base = baselineMap(b[sid]);
     for (const f of signed) base[f] = docHash(root, f);
-    brain.signoff_baseline![input.sessionId!] = base;
-    saveKeeping(root, brain);
-  }
+    return { ...b, [sid]: base };
+  });
   return out;
 }
 
@@ -1581,7 +1596,7 @@ const CTO_TASK_FILE = /^docs\/cto_jev\/features\/([^/]+)\/TASKS\.md$/;
 /** The turn changed code: tracked files against the base (or HEAD), plus untracked ones. Reads git, so sub-agent edits count. */
 function turnChangedCode(root: string, base: string | undefined): boolean {
   const git = (args: string[]) => {
-    try { return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+    try { return execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
   };
   // -z: without it git quotes a non-ASCII path, and the quoted name is not a code file.
   const files = [...git(['diff', '--name-only', '-z', base ?? 'HEAD']).split('\0'), ...git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0')];
@@ -1602,7 +1617,7 @@ function redLines(root: string, ticked: Ticked[], base: string | undefined, brai
   });
   if (!unproven.length || !turnChangedCode(root, base)) return [];
   let short = 'HEAD';
-  try { short = execFileSync('git', ['rev-parse', '--short', base ?? 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no commit yet */ }
+  try { short = execFileSync(gitPath(), ['rev-parse', '--short', base ?? 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no commit yet */ }
   const lines = unproven.slice(0, 5).map((id) => t(lang, 'red_missing', { id, base: short }));
   if (unproven.length > 5) lines.push(`[cto] … ${unproven.slice(5).join(', ')}`);
   return lines;
@@ -1647,7 +1662,7 @@ export async function agentStop(agent: Agent, input: StopInput, { root, lang, no
   // shortcut: with no recorded turn base, a switch committed mid-turn is already in HEAD and passes as manual; per-turn snapshots of plan files would close it.
   const oldCommand = (x: Ticked) => {
     let old = '';
-    try { old = execFileSync('git', ['show', `${base ?? 'HEAD'}:${x.file}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return undefined; }
+    try { old = execFileSync(gitPath(), ['show', `${base ?? 'HEAD'}:${x.file}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return undefined; }
     const accept = parseTasks(old, '', x.file).find((p) => p.id === taskName(x))?.accept;
     return accept && !isManualAccept(accept) ? accept : undefined;
   };

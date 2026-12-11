@@ -153,3 +153,66 @@ test('test_unplanned: a new or renamed test file no SPEC plans warns, only with 
   writeFileSync(join(dir, 'SPEC.md'), '# chart SPEC\n\n## Tests\n\n- `e2e/`\n\nAssumed: none\n');
   assert.deepEqual(kinds(renamed), [], 'a plan that lists the folder covers a rename into it');
 });
+
+const UX_MD = '# UX\n\nStatus: draft\n\n## 頁面地圖\n\n- `/customers` 客戶列表\n\n## 主要路徑\n\n- 建立客戶\n\n## 設計原則\n\n- 先看資料\n\n## 來源\n\n- `src/styles/`\n';
+const plainSection = (p: string) => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n+x\n`;
+const designRoot = (ux: string | null = UX_MD, cfg?: string) => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-'));
+  if (ux !== null) { mkdirSync(join(root, FLOW_DIR), { recursive: true }); writeFileSync(join(root, FLOW_DIR, 'UX.md'), ux); }
+  if (cfg) writeFileSync(join(root, '.cto.json'), cfg);
+  return root;
+};
+const driftOf = (root: string, diff: string) => localCommitChecks(diff, loadConfig(root), root, 'feature').filter((f) => f.kind === 'design_drift');
+const driftKinds = (root: string, diff: string) => driftOf(root, diff).map((f) => `${f.kind}${f.block ? '!' : ''}:${f.detail}`);
+
+test('design_drift: build, a 來源 path changed, UX.md and DESIGN.md untouched: warns with block false', () => {
+  const root = designRoot();
+  const found = driftOf(root, plainSection('src/styles/tokens.css'));
+  assert.deepEqual(found.map((f) => `${f.kind}:${f.detail}`), ['design_drift:src/styles/tokens.css']);
+  assert.equal(found[0].block, false);
+});
+
+test('design_drift: a DESIGN.md change in the same commit (any of the three paths) clears it', () => {
+  const root = designRoot();
+  const code = plainSection('src/styles/tokens.css');
+  for (const doc of ['DESIGN.md', 'docs/DESIGN.md', 'docs/cto_jev/DESIGN.md']) {
+    assert.deepEqual(driftKinds(root, code + plainSection(doc)), [], doc);
+  }
+});
+
+test('design_drift: a UX.md change in the same commit clears it', () => {
+  const root = designRoot();
+  assert.deepEqual(driftKinds(root, plainSection('src/styles/tokens.css') + plainSection(`${FLOW_DIR}/UX.md`)), []);
+});
+
+test('design_drift: prototype never warns', () => {
+  const root = designRoot(UX_MD, '{"stage": "prototype"}');
+  assert.deepEqual(driftKinds(root, plainSection('src/styles/tokens.css')), []);
+});
+
+test('design_drift: a file whose name only starts like a 來源 folder is not in scope', () => {
+  const root = designRoot();
+  assert.deepEqual(driftKinds(root, plainSection('src/stylesheet.ts')), []);
+});
+
+test('design_drift: no UX.md means no warning', () => {
+  const root = designRoot(null);
+  assert.deepEqual(driftKinds(root, plainSection('src/styles/tokens.css')), []);
+});
+
+test('design_drift: 4 files list the first 3 then …; 3 files list all 3 with no …', () => {
+  const root = designRoot();
+  const four = ['a', 'b', 'c', 'd'].map((x) => plainSection(`src/styles/${x}`)).join('');
+  assert.deepEqual(driftKinds(root, four), ['design_drift:src/styles/a, src/styles/b, src/styles/c, …']);
+  const three = ['a', 'b', 'c'].map((x) => plainSection(`src/styles/${x}`)).join('');
+  assert.deepEqual(driftKinds(root, three), ['design_drift:src/styles/a, src/styles/b, src/styles/c']);
+});
+
+test('design_drift: zh-TW and en messages carry the detail and the required wording', () => {
+  const zh = t('zh-TW', 'local_design_drift', { detail: 'src/styles/a' });
+  assert.match(zh, /^\[cto\] src\/styles\/a /);
+  for (const w of ['哪一邊對', '重簽', '這次不擋']) assert.ok(zh.includes(w), w);
+  const en = t('en', 'local_design_drift', { detail: 'src/styles/a' });
+  assert.match(en, /^\[cto\] src\/styles\/a /);
+  for (const w of ['which side is right', 'needs you to sign again', 'not blocking']) assert.ok(en.includes(w), w);
+});

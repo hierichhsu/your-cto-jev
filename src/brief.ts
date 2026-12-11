@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { freshErrors, loadBrain, loadConfig, type Brain } from './brain.js';
-import { FEATURE_FILES, FLOW_DIR, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
+import { freshErrors, gitPath, loadBrain, loadConfig, type Brain } from './brain.js';
+import { componentUsage, componentsOf, specComponents, type ComponentUse } from './components.js';
+import { FEATURE_FILES, FLOW_DIR, docStatus, featureIndex, isFinding, listFeatures, loadTasks, openTasks, parallelTasks, writeIndex, type Task } from './flow.js';
 import { t as tr, type Lang } from './i18n.js';
 import { loadLessons, packageManager, rankLessons, type Lesson } from './lessons.js';
 import { flowMetrics, type Key, METRIC_KEYS } from './metrics.js';
@@ -17,7 +18,7 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f
 export const displayWidth = (s: string) => [...s].reduce((w, ch) => w + (WIDE.test(ch) ? 2 : 1), 0);
 
 const git = (cwd: string, ...args: string[]) => {
-  try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
+  try { return execFileSync(gitPath(), args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; }
 };
 
 /** The command that verifies this repo, from .cto.json or the project files. Empty when unknown. */
@@ -64,12 +65,28 @@ const unknownCount = (path: string) => {
 const HEADINGS: [string, string[]][] = [
   ['PRODUCT.md', ['一句話', '使用者角色', '怎麼賺錢', '方案與限制', '不做的事', '設計約束']],
   ['ARCHITECTURE.md', ['技術棧', '目錄地圖', '外部服務與資料', '驗證指令', '不變的原則']],
+  ['UX.md', ['頁面地圖', '主要路徑', '設計原則', '來源']],
 ];
+const readUx = (root: string): string | undefined => {
+  try { return readFileSync(join(root, FLOW_DIR, 'UX.md'), 'utf8'); } catch { return undefined; }
+};
+/** The backticked identifier of each `- `x`` line under `## <heading>`, up to the next `## `. */
+export const pagesUnder = (text: string, heading: string): string[] => {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => new RegExp(`^##\\s*${heading}\\s*$`).test(l));
+  if (start < 0) return [];
+  const body = lines.slice(start + 1);
+  const end = body.findIndex((l) => /^##\s/.test(l));
+  return (end < 0 ? body : body.slice(0, end)).flatMap((l) => {
+    const m = /^- `([^`]+)`/.exec(l);
+    return m ? [m[1]] : [];
+  });
+};
 const NOT_CODE = new Set(['node_modules', 'dist', 'build', 'docs', 'test', 'tests', '__tests__', 'coverage']);
 const ISSUE_CAP = 12;
 
 /** Consistency problems in the flow docs, one per line, in `lang` (English by default; the zh-TW strings are the only localized ones). Empty when the repo does not use the flow or all is well. */
-export function flowIssues(root: string, lang: Lang = 'en'): string[] {
+export function flowIssues(root: string, lang: Lang = 'en', usage?: ComponentUse[]): string[] {
   if (!existsSync(join(root, FLOW_DIR, 'features'))) return [];
   const out: string[] = [];
   const testPlan = loadConfig(root).test_plan;
@@ -81,6 +98,16 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
     if (miss.length) out.push(`${file}: missing heading ${miss.map((h) => `## ${h}`).join(', ')}`);
   };
   const features = listFeatures(root);
+  const ux = readUx(root);
+  // A component check needs DESIGN.md's ## 元件; the done check reads imports only of done features whose SPEC names a component.
+  // A caller that already has the full componentUsage (the dashboard) passes it, so the (files:) scopes are walked once.
+  const design = componentsOf(root);
+  const namesComponent = (slug: string) => {
+    try { return specComponents(readFileSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md'), 'utf8')).length > 0; } catch { return false; }
+  };
+  const doneNamed = design ? featureIndex(root).filter((r) => r.status === 'done' && namesComponent(r.slug)).map((r) => r.slug) : [];
+  const comps = usage ?? (design ? componentUsage(root, doneNamed) : []);
+  const done = new Set(doneNamed);
   for (const slug of features) {
     const missing = FEATURE_FILES.filter((f) => !existsSync(join(root, FLOW_DIR, 'features', slug, f)));
     if (missing.length) out.push(`features/${slug}: missing ${missing.join(', ')}`);
@@ -118,11 +145,22 @@ export function flowIssues(root: string, lang: Lang = 'en'): string[] {
   for (const slug of features) {
     headings(`features/${slug}/SPEC.md`, ['Interface', 'Constraints', 'Internals']);
     headings(`features/${slug}/CONCEPT.md`, ['目的']);
+    // Without UX.md there is no page map to check against, so the CONCEPT pages are not compared.
+    if (ux !== undefined) {
+      let concept = '';
+      try { concept = readFileSync(join(root, FLOW_DIR, 'features', slug, 'CONCEPT.md'), 'utf8'); } catch { /* reported as a missing file above */ }
+      const map = pagesUnder(ux, '頁面地圖');
+      for (const page of pagesUnder(concept, '頁面')) if (!map.includes(page)) out.push(`features/${slug}/CONCEPT.md: page ${page} is not in UX.md ## 頁面地圖`);
+    }
     // An open task accepted end to end or by eye has no scenario to test against without ## Acceptance, so its test gets invented.
     // shortcut: `\be2e\b` also counts a unit test named e2e-helpers; keeping `test-e2e` and `e2e-ci` scripts matters more, and a false hit only lists this issue.
     const userFacing = tasks.some((t) => t.feature === slug && !t.done && (/\be2e\b|playwright|cypress/i.test(t.accept ?? '') || isManualAccept(t.accept)));
     let spec = '';
     try { spec = readFileSync(join(root, FLOW_DIR, 'features', slug, 'SPEC.md'), 'utf8'); } catch { /* reported as a missing file above */ }
+    if (design) {
+      for (const name of specComponents(spec)) if (!design.some((c) => c.name === name)) out.push(`features/${slug}/SPEC.md: component ${name} is not in DESIGN.md ## 元件`);
+      for (const c of comps) if (c.plannedBy.includes(slug) && done.has(slug) && !c.usedBy.includes(slug)) out.push(`features/${slug}: component ${c.name} is in SPEC 元件: but not imported`);
+    }
     if (userFacing && spec && !/^##\s*Acceptance\s*$/m.test(spec)) out.push(`features/${slug}/SPEC.md: open user-facing tasks but no ## Acceptance scenarios to test`);
     // Only a command-accepted open task asks for a plan; a SPEC that is missing is the missing-file check's issue.
     const commanded = tasks.some((t) => t.feature === slug && !t.done && !!t.accept && !isManualAccept(t.accept));
@@ -141,7 +179,7 @@ export function issueTotal(issues: string[]): number {
 const TESTS_FILES_MAX = 3000; // more test and code files than this: count files, do not read them
 
 const trackedFiles = (root: string): string[] => {
-  try { return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return []; }
+  try { return execFileSync(gitPath(), ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { return []; }
 };
 
 /** `\n` count, plus one when the last line has no `\n`; an empty file is 0. A tracked file gone from the working tree is 0. */
@@ -210,7 +248,10 @@ export function flowLines(root: string, lang: Lang = 'en', prototype = false): s
   };
 
   const counts = (['active', 'planned', 'done'] as const).filter((s) => rows.some((r) => r.status === s)).map((s) => `${rows.filter((r) => r.status === s).length} ${s}`);
-  const pending = rows.filter((r) => r.signoff !== 'approved').map((r) => `${r.slug} (concept ${r.signoff})`);
+  // UX.md is signed in build only; in prototype it stays draft and is not listed.
+  const ux = prototype ? undefined : readUx(root);
+  const uxPending = ux !== undefined && docStatus(ux) !== 'approved' ? [`UX.md (${docStatus(ux)})`] : [];
+  const pending = [...rows.filter((r) => r.signoff !== 'approved').map((r) => `${r.slug} (concept ${r.signoff})`), ...uxPending];
   const L = ['', ['Features', String(rows.length), ...counts, ...(pending.length ? [`sign-off pending: ${pending.join(', ')}`] : [])].join(' · ')];
 
   const readyCount = runnable.length + cleanup.length;

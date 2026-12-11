@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Brain } from './brain.js';
+import { gitPath, type Brain } from './brain.js';
 import { FLOW_DIR } from './flow.js';
 
 // Flow metrics: per-review averages from docs/cto_jev/features/*/REVIEW.md, for this release and the one before it.
@@ -24,7 +24,7 @@ const DAY = 86_400_000;
 const MIN_COMPARABLE = 3;
 
 const git = (root: string, args: string[]): string =>
-  execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  execFileSync(gitPath(), args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
 // undefined when no v* tag is reachable from rev. A repo where git itself fails throws in periods() first.
 const describeTag = (root: string, rev: string[] = []): string | undefined => {
@@ -79,8 +79,8 @@ const COUNT_LINE = /^\s*- (?:Round \d+|第\s*\d+\s*輪)/;
 const MARK = /Round \d+|第\s*\d+\s*輪/g;
 const HEADING = /^##\s+(.*)$/;
 const DATE = /\d{4}-\d{2}-\d{2}/;
-const LEFT_START = /^\s*(?:-\s+)?(?:\(prototype\)\s*)?Left for the user/;
-const LEFT_ITEM = /^\s*- P[123]\b/;
+export const LEFT_START = /^\s*(?:-\s+)?(?:\(prototype\)\s*)?Left for the user/;
+export const LEFT_ITEM = /^\s*- P[123]\b/;
 
 /** P1/P2/P3 in one round's text: the number after the label wins; otherwise the number before it; else 0. */
 function countOf(seg: string, key: string): number {
@@ -103,23 +103,30 @@ function countLine(line: string): { rounds: number; p1: number; p23: number } {
   return { rounds: marks.length, p1, p23 };
 }
 
-/** Dated `## ` sections with at least one count line, in file order. */
-function parseReviews(text: string): { heading: string; review: Review }[] {
-  const sections: { heading: string; lines: string[] }[] = [];
-  for (const line of text.split(/\r?\n/)) {
+/** Every `## ` section in file order; start is the 1-based line of its heading. Text before the first heading belongs to none. */
+export function reviewSections(text: string): { heading: string; start: number; lines: string[] }[] {
+  const sections: { heading: string; start: number; lines: string[] }[] = [];
+  text.split(/\r?\n/).forEach((line, i) => {
     const h = HEADING.exec(line);
-    if (h) sections.push({ heading: h[1].trim(), lines: [] });
-    else sections.at(-1)?.lines.push(line); // text before the first heading belongs to no review
-  }
+    if (h) sections.push({ heading: h[1].trim(), start: i + 1, lines: [] });
+    else sections.at(-1)?.lines.push(line);
+  });
+  return sections;
+}
+
+/** Dated `## ` sections with at least one count line, in file order: the reviews parseReviews counts. */
+export function reviewEntries(text: string): { heading: string; start: number; lines: string[] }[] {
+  return reviewSections(text).filter((s) => DATE.test(s.heading) && s.lines.some((l) => COUNT_LINE.test(l)));
+}
+
+function parseReviews(text: string): { heading: string; review: Review }[] {
   const out: { heading: string; review: Review }[] = [];
-  for (const { heading, lines } of sections) {
-    const date = DATE.exec(heading)?.[0];
-    const counts = lines.filter((l) => COUNT_LINE.test(l));
-    if (!date || counts.length === 0) continue;
+  for (const { heading, lines } of reviewEntries(text)) {
+    const date = DATE.exec(heading)?.[0] ?? '';
     let rounds = 0;
     let p1 = 0;
     let p23 = 0;
-    for (const l of counts) {
+    for (const l of lines.filter((l) => COUNT_LINE.test(l))) {
       const c = countLine(l);
       rounds += c.rounds;
       p1 += c.p1;

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
-import { loadConfig } from './brain.js';
+import { gitPath, loadConfig } from './brain.js';
 import { brief, displayWidth, flowIssues, lineCount } from './brief.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
@@ -25,6 +25,64 @@ const repo = (files: Record<string, string>) => {
   git('commit', '-qm', 'init');
   return root;
 };
+
+test('gitPath is an absolute git, and a git planted in the folder the lookup runs in is never the one used', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-gitpath-'));
+  const marker = join(root, 'planted-ran'); // a planted git that runs leaves this behind
+  writeFileSync(join(root, 'git.exe'), 'planted: not a program');
+  writeFileSync(join(root, 'git'), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`);
+  // The lookup runs in root, so a search of that folder would find both planted files and fail the test.
+  const resolved = gitPath(root);
+  assert.equal(isAbsolute(resolved), true, resolved);
+  assert.equal(resolved.toLowerCase().startsWith(root.toLowerCase()), false, resolved);
+  assert.notEqual(resolved, join(root, 'git.exe'));
+  assert.notEqual(resolved, join(root, 'git'));
+  assert.equal(gitPath(root), resolved); // resolved once per process and folder
+  execFileSync(resolved, ['--version'], { cwd: root, stdio: 'ignore' });
+  assert.equal(existsSync(marker), false);
+});
+
+test('gitPath drops a relative PATH entry, so a git planted in it (relative to the lookup folder) is not used', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cto-relpath-'));
+  const bin = join(root, 'relbin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, process.platform === 'win32' ? 'git.exe' : 'git'), process.platform === 'win32' ? 'planted: not a program' : '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = ['relbin', saved ?? ''].join(delimiter);
+  try {
+    const resolved = gitPath(root);
+    assert.equal(isAbsolute(resolved), true, resolved);
+    assert.equal(resolved.toLowerCase().startsWith(bin.toLowerCase()), false, resolved);
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('gitPath reads a PATH entry written in double quotes, which Windows accepts', { skip: process.platform !== 'win32' }, () => {
+  const real = gitPath();
+  assert.match(real, /git\.exe$/i);
+  const saved = process.env.PATH;
+  process.env.PATH = `"${dirname(real)}"`;
+  try {
+    assert.equal(gitPath().toLowerCase(), real.toLowerCase());
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test('gitPath with no git on PATH (Windows): not a bare git, which Windows would look up in the repo folder first', { skip: process.platform !== 'win32' }, () => {
+  const saved = process.env.PATH;
+  process.env.PATH = mkdtempSync(join(tmpdir(), 'cto-nogit-'));
+  try {
+    const bin = gitPath();
+    assert.notEqual(bin, 'git');
+    assert.equal(isAbsolute(bin), true, bin);
+    assert.equal(existsSync(bin), false, 'it names no file, so git calls fail as with no git installed');
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.match(gitPath(), /git\.exe$/i, 'the real PATH resolves again');
+});
 
 test('brief shows the flow: ready in order, run-together set, overlap note, blocked with missing ids, sign-offs, unknown fields', () => {
   const F = 'docs/cto_jev/features';
@@ -464,4 +522,75 @@ test('brief Flow line: a wide release (v0.24.10, 12 reviews, two-digit averages,
   assert.ok(line, b);
   assert.equal(line, 'Flow since v0.24.10 · 12 reviews · per review: rounds 2.0 · P1 1.0 · P2+P3 13.8 · left 10.0 · long turns 1.0', b);
   assert.ok(displayWidth(line) <= 120, `${displayWidth(line)} columns: ${line}`);
+});
+
+// A UX.md whose 頁面地圖 lists the given page lines (each a "- `/route` 說明" line, with its newline).
+const uxDoc = (map: string, status = 'draft') => `Status: ${status}\n## 頁面地圖\n${map}## 主要路徑\n- x\n## 設計原則\n- x\n## 來源\n- \`src/styles/\`\n`;
+const CONCEPT_PAGES = 'Status: approved\n## 目的\nWhy\n## 不做的事\n- x\n## 頁面\n- `/orders`\n';
+
+test('flowIssues CONCEPT ## 頁面: a page missing from UX.md ## 頁面地圖 is an issue; a listed page is not; no UX.md means no page check', () => {
+  const pageIssues = (ux?: string) => flowIssues(repo({
+    'src/billing/index.ts': '',
+    [`${F}/billing/CONCEPT.md`]: CONCEPT_PAGES,
+    ...(ux === undefined ? {} : { 'docs/cto_jev/UX.md': ux }),
+  })).filter((l) => l.includes('CONCEPT.md: page '));
+  const MISSING = 'features/billing/CONCEPT.md: page /orders is not in UX.md ## 頁面地圖';
+  assert.deepEqual(pageIssues(uxDoc('- `/customers` 客戶列表\n')), [MISSING]);
+  assert.deepEqual(pageIssues(uxDoc('- `/customers` 客戶列表\n- `/orders` 訂單\n')), [], 'the map lists /orders');
+  assert.deepEqual(pageIssues(undefined), [], 'no UX.md: the CONCEPT pages are not compared');
+});
+
+test('flowIssues UX.md 缺標題: a UX.md without one of its four headings is an issue; no UX.md is not', () => {
+  const uxIssues = (ux?: string) => flowIssues(repo({
+    'src/styles/a.css': '',
+    [`${F}/billing/CONCEPT.md`]: CONCEPT,
+    ...(ux === undefined ? {} : { 'docs/cto_jev/UX.md': ux }),
+  })).filter((l) => l.startsWith('UX.md'));
+  const noSources = uxDoc('- `/customers` 客戶列表\n').replace('## 來源\n- `src/styles/`\n', '');
+  assert.deepEqual(uxIssues(noSources), ['UX.md: missing heading ## 來源']);
+  assert.deepEqual(uxIssues(uxDoc('- `/customers` 客戶列表\n')), [], 'all four headings present');
+  assert.deepEqual(uxIssues(undefined), [], 'no UX.md: no issue');
+});
+
+test('brief prototype 不列 UX.md 待簽核: build lists UX.md (draft) or (missing) until approved; prototype and no UX.md never list it', () => {
+  const pending = (cfg: string | undefined, ux?: string) => brief(repo({
+    ...(cfg === undefined ? {} : { '.cto.json': cfg }),
+    [`${F}/billing/CONCEPT.md`]: 'Status: approved\n## 目的\nWhy\n',
+    ...(ux === undefined ? {} : { 'docs/cto_jev/UX.md': ux }),
+  })).join('\n');
+  const PROTO = '{"stage":"prototype"}';
+  assert.doesNotMatch(pending(PROTO, uxDoc('- `/customers` 客戶列表\n', 'draft')), /UX\.md \(/, 'prototype: draft UX.md is not listed');
+  assert.match(pending(undefined, uxDoc('- `/customers` 客戶列表\n', 'draft')), /^Features · 1 · .*sign-off pending: UX\.md \(draft\)$/m, 'build: draft UX.md is listed');
+  assert.match(pending(undefined, '## 頁面地圖\n- `/customers` 客戶列表\n'), /UX\.md \(missing\)/, 'build: no Status line is missing');
+  assert.doesNotMatch(pending(undefined, uxDoc('- `/customers` 客戶列表\n', 'approved')), /UX\.md \(/, 'build: approved UX.md is not listed');
+  assert.doesNotMatch(pending(undefined), /UX\.md \(/, 'build: no UX.md is not listed');
+});
+
+const COMP_DESIGN = '## 元件\n- `Button` `src/ui/Button.tsx`\n';
+
+test('flowIssues 元件: a SPEC 元件 name missing from DESIGN.md ## 元件 is an issue; no DESIGN.md or no ## 元件 section means no check', () => {
+  const F = 'docs/cto_jev/features';
+  const spec = '## Interface\n元件: Button, Tabel\n';
+  const tasks = '- [ ] B-1 Page (files: src/b/)\n';
+  const issues = flowIssues(repo({ 'DESIGN.md': COMP_DESIGN, [`${F}/B/SPEC.md`]: spec, [`${F}/B/TASKS.md`]: tasks }));
+  assert.ok(issues.includes('features/B/SPEC.md: component Tabel is not in DESIGN.md ## 元件'), 'Tabel is not in DESIGN.md');
+  assert.ok(!issues.some((i) => i.includes('component Button is not in DESIGN')), 'Button is listed in DESIGN.md');
+  const noDesign = flowIssues(repo({ [`${F}/B/SPEC.md`]: spec, [`${F}/B/TASKS.md`]: tasks }));
+  assert.ok(!noDesign.some((i) => i.includes('is not in DESIGN.md')), 'no DESIGN.md: no check');
+  const noSection = flowIssues(repo({ 'DESIGN.md': '# no section\n', [`${F}/B/SPEC.md`]: spec, [`${F}/B/TASKS.md`]: tasks }));
+  assert.ok(!noSection.some((i) => i.includes('is not in DESIGN.md')), 'no ## 元件: no check');
+});
+
+test('flowIssues 元件: a done feature whose SPEC 元件: names a component its (files:) never imports is an issue; an open feature or one that imports it is not', () => {
+  const F = 'docs/cto_jev/features';
+  const build = (box: string, page: string) => repo({
+    'DESIGN.md': COMP_DESIGN,
+    'src/b/Page.tsx': page,
+    [`${F}/B/SPEC.md`]: '## Interface\n元件: Button\n',
+    [`${F}/B/TASKS.md`]: `- [${box}] B-1 Page (files: src/b/)\n`,
+  });
+  const NOT_IMPORTED = 'features/B: component Button is in SPEC 元件: but not imported';
+  assert.ok(flowIssues(build('x', 'export const P = 1\n')).includes(NOT_IMPORTED), 'done and not imported');
+  assert.ok(!flowIssues(build(' ', 'export const P = 1\n')).includes(NOT_IMPORTED), 'still open: no issue');
+  assert.ok(!flowIssues(build('x', "import { Button } from '../ui/Button'\n")).includes(NOT_IMPORTED), 'done and imported');
 });

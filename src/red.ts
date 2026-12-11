@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { recordRed } from './brain.js';
+import { gitPath, recordRed } from './brain.js';
 import { loadTasks, type Task } from './flow.js';
 import { t, type Lang } from './i18n.js';
 import { isCodeFile, readPlans, TEST_FILE } from './tests.js';
@@ -26,7 +26,7 @@ const RESULT_CHARS = 300;
 const DOCS_DIR = 'docs/cto_jev';
 
 const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
-  execFileSync('git', ['--no-optional-locks', ...args], { cwd, env, encoding: 'utf8', maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'] });
+  execFileSync(gitPath(), ['--no-optional-locks', ...args], { cwd, env, encoding: 'utf8', maxBuffer: MAX_BUFFER, stdio: ['ignore', 'pipe', 'ignore'] });
 
 /** Repo paths as git prints them, with forward slashes and no leading "./". */
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -178,7 +178,7 @@ function gitBash(): string | undefined {
   const local = process.env.LOCALAPPDATA;
   // git --exec-path is <Git>/mingw64/libexec/git-core, three levels below the install folder.
   let execPath: string | undefined;
-  try { execPath = execFileSync('git', ['--exec-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no git on PATH */ }
+  try { execPath = execFileSync(gitPath(), ['--exec-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no git on PATH */ }
   const candidates = [
     pf && join(pf, 'Git', 'bin', 'bash.exe'),
     pf86 && join(pf86, 'Git', 'bin', 'bash.exe'),

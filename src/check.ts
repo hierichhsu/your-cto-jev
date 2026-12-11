@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { loadBrain, loadConfig, saveKeeping } from './brain.js';
+import { gitPath, loadBrain, loadConfig, saveKeeping } from './brain.js';
 import { BLOCKING_COMMIT, DIFF_ARGS, WARNING_COMMIT, countCheck, localLines, reviewDiff, reviewGate } from './hooks.js';
 import { personaDict, t, type Lang } from './i18n.js';
 import { localCommitChecks } from './local.js';
@@ -7,7 +7,7 @@ import type { Signal } from './types.js';
 
 const PINNED = DIFF_ARGS.filter((a) => a !== 'diff' && a !== '--cached');
 const git = (cwd: string, args: string[]) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  execFileSync(gitPath(), args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
 
 /**
  * What a commit would contain: the staged changes if anything is staged, otherwise every working-tree change,

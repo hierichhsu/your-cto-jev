@@ -1,0 +1,176 @@
+{
+  "schema": 1,
+  "node": "/usr/local/bin/node",
+  "entry": "/usr/local/lib/node_modules/your-cto-jev/dist/index.js",
+  "flow": true,
+  "root": "/home/user/shop",
+  "branch": "main",
+  "stage": "build",
+  "lang": "en",
+  "pending": {
+    "signoff": [
+      {
+        "path": "docs/cto_jev/PRODUCT.md",
+        "name": "product",
+        "status": "draft",
+        "hash": "3f1c9a0e5b7d2c4e8a6f1b3d5c7e9a0b2d4f6e8a1c3b5d7f9e0a2c4b6d8f0e1a",
+        "text": "# 產品\n\nStatus: draft\n\n## 一句話\nAssumed: 使用者是店家\n賣東西給人。\n"
+      }
+    ],
+    "assumed": [
+      {
+        "file": "docs/cto_jev/PRODUCT.md",
+        "line": 6,
+        "text": "Assumed: 使用者是店家"
+      }
+    ],
+    "leftForUser": [
+      {
+        "file": "docs/cto_jev/features/orders/REVIEW.md",
+        "line": 10,
+        "text": "- P3 a"
+      }
+    ],
+    "manual": [
+      {
+        "id": "ORD-2.1",
+        "feature": "orders",
+        "file": "docs/cto_jev/features/orders/TASKS.md",
+        "line": 4,
+        "what": "顏色",
+        "where": "http://localhost:3000/x",
+        "task": "  - [ ] ORD-2.1 子 task (files: src/orders/)"
+      }
+    ]
+  },
+  "handled": [
+    {
+      "id": "c1a2b3c4d",
+      "where": "docs/cto_jev/features/orders/SPEC.md:14",
+      "at": "2026-12-09T00:00:00.000Z"
+    }
+  ],
+  "docs": {
+    "product": {
+      "path": "docs/cto_jev/PRODUCT.md",
+      "status": "draft",
+      "sections": [
+        {
+          "heading": "一句話",
+          "line": 5,
+          "text": "Assumed: 使用者是店家\n賣東西給人。",
+          "quote": "Assumed: 使用者是店家"
+        }
+      ]
+    },
+    "architecture": {
+      "path": "docs/cto_jev/ARCHITECTURE.md",
+      "status": "missing",
+      "sections": []
+    },
+    "ux": {
+      "path": "docs/cto_jev/UX.md",
+      "status": "draft",
+      "sections": [
+        {
+          "heading": "頁面地圖",
+          "line": 5,
+          "text": "- `/orders` 訂單列表",
+          "quote": "- `/orders` 訂單列表"
+        }
+      ]
+    },
+    "design": {
+      "path": "DESIGN.md",
+      "status": null,
+      "sections": [
+        {
+          "heading": "元件",
+          "line": 3,
+          "text": "- `Button` `src/ui/Button.tsx` `http://localhost:6006/?path=/story/button` 按鈕\n- `Card` `src/ui/Card.tsx` 卡片",
+          "quote": "- `Button` `src/ui/Button.tsx` `http://localhost:6006/?path=/story/button` 按鈕"
+        }
+      ]
+    }
+  },
+  "pages": [
+    {
+      "id": "/orders",
+      "line": 6,
+      "text": "- `/orders` 訂單列表",
+      "features": ["orders"]
+    }
+  ],
+  "components": [
+    {
+      "name": "Button",
+      "path": "src/ui/Button.tsx",
+      "story": "http://localhost:6006/?path=/story/button",
+      "line": 5,
+      "quote": "- `Button` `src/ui/Button.tsx` `http://localhost:6006/?path=/story/button` 按鈕",
+      "usedBy": ["orders"],
+      "plannedBy": ["orders", "settle"],
+      "shots": ["ORD-1-1"]
+    }
+  ],
+  "features": [
+    {
+      "slug": "orders",
+      "purpose": "下單",
+      "status": "active",
+      "code": ["src/orders/"],
+      "dependsOn": [],
+      "signoff": "draft",
+      "concept": {
+        "path": "docs/cto_jev/features/orders/CONCEPT.md",
+        "status": "draft",
+        "sections": [
+          {
+            "heading": "目的",
+            "line": 5,
+            "text": "下單",
+            "quote": "下單"
+          }
+        ]
+      },
+      "pages": ["/orders"],
+      "components": ["Button"],
+      "tasks": [
+        {
+          "id": "ORD-1",
+          "text": "建列表",
+          "done": true,
+          "priority": "P1",
+          "accept": "npm test",
+          "file": "docs/cto_jev/features/orders/TASKS.md",
+          "line": 1,
+          "state": "done"
+        }
+      ]
+    }
+  ],
+  "shotsDir": "C:/Users/example/AppData/Local/Temp/cto-shots/0123456789ab",
+  "screenshots": [
+    {
+      "name": "ORD-1-1",
+      "task": "ORD-1",
+      "round": 1,
+      "urls": [
+        {
+          "n": 1,
+          "url": "http://localhost:3000/orders",
+          "files": [
+            {
+              "path": "ORD-1-1/1-1280.png",
+              "width": 1280,
+              "bytes": 10
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "issues": [
+    "docs/cto_jev/ARCHITECTURE.md: no Status line"
+  ]
+}
