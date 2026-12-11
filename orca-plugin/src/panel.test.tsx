@@ -156,7 +156,7 @@ test('Open sign-off opens INDEX.md in that worktree and points to the cto view',
   const opens = h.calls.filter((c) => c.name === 'open');
   assert.equal(opens.length, 1);
   assert.deepEqual(opens[0].input, { id: 'A', file: 'docs/cto_jev/INDEX.md' });
-  assert.ok(p.find({ text: 'Switch to the cto view' }));
+  assert.ok(p.find({ text: 'Opened the full view' }));
 });
 
 test('a pending line the inbox already holds is not waiting; its status shows in the replies', async () => {
@@ -392,12 +392,12 @@ test('a later successful action clears the sign-off hint', async () => {
   await p.settled();
   await p.press({ text: 'Open sign-off' });
   assert.equal(h.count('open'), 1);
-  assert.ok(p.find({ text: 'Switch to the cto view' }));
+  assert.ok(p.find({ text: 'Opened the full view' }));
   await p.press({ text: 'Comment' });
   await p.type({ label: 'Message' }, 'x');
   await p.press({ text: 'Send' });
   assert.equal(h.count('item.send'), 1);
-  assert.equal(p.find({ text: 'Switch to the cto view' }), null);
+  assert.equal(p.find({ text: 'Opened the full view' }), null);
 });
 
 test('English callouts put a colon and a space between the label and the worktree name', async () => {
@@ -454,6 +454,18 @@ test('the more line reads "N more in the full view" in English', async () => {
   assert.ok(p.find({ text: '7 more in the full view' }));
 });
 
+test('the more line opens the full view of its worktree', async () => {
+  const h = harness({
+    worktrees: [wt('A')],
+    dashes: { A: withPending({ assumed: rows(6, SPEC, 'Assumed'), leftForUser: rows(5, SPEC, 'P2') }) },
+  });
+  const p = await h.mounted();
+  await p.settled();
+  await p.press({ text: '7 more in the full view' });
+  assert.deepEqual(h.calls.filter((c) => c.name === 'open').map((c) => c.input), [{ id: 'A', file: 'docs/cto_jev/INDEX.md' }]);
+  assert.ok(p.find({ text: 'Opened the full view' }));
+});
+
 test('the worktrees without cto sit in one Collapsible that starts closed and lists them when opened', async () => {
   const h = harness({
     worktrees: [wt('A'), wt('B', { branch: 'feat-b' }), wt('C', { branch: 'feat-c' })],
@@ -469,19 +481,23 @@ test('the worktrees without cto sit in one Collapsible that starts closed and li
   assert.ok(p.find({ text: /feat-c/ }));
 });
 
-test('the header badge is the pending total of every flow worktree', async () => {
+test('the header badge leaves out Assumed: sign-offs, checks and Decide items of every flow worktree', async () => {
   const sign = [{ path: 'docs/cto_jev/features/a/CONCEPT.md', name: 'orders', status: 'draft', hash: 'h', text: '' }];
   const h = harness({
     worktrees: [wt('A'), wt('B')],
     dashes: {
       A: withPending({ signoff: sign, assumed: [assumed, { file: SPEC, line: 13, text: '- Assumed: Z' }] }),
-      B: withPending({ assumed: [{ file: 'docs/cto_jev/features/b/SPEC.md', line: 3, text: '- Assumed: Y' }, { file: 'docs/cto_jev/features/b/SPEC.md', line: 4, text: '- Assumed: W' }] }),
+      B: withPending({
+        assumed: [{ file: 'docs/cto_jev/features/b/SPEC.md', line: 3, text: '- Assumed: Y' }, { file: 'docs/cto_jev/features/b/SPEC.md', line: 4, text: '- Assumed: W' }],
+        leftForUser: [{ file: 'docs/cto_jev/features/b/REVIEW.md', line: 9, text: '- pick one' }],
+      }),
     },
   });
   const p = await h.mounted();
   await p.settled();
   assert.ok(h.count('data.get', 'B') > 0);
-  assert.ok(badgeLabels(p.tree() as Node | null).includes('5'));
+  // The badge comes first in the tree; group labels follow it.
+  assert.equal(badgeLabels(p.tree() as Node | null)[0], '2');
 });
 
 test('each row shows its file and line with docs/cto_jev/ and features/ removed', async () => {

@@ -74,7 +74,7 @@ const openSignoff = async (id: string, t: Tr) => {
   const r = await plugin.request('open', { id, file: INDEX });
   set(hint, 'error' in r
     ? t('先在這個 worktree 跑 `cto brief` 產生 INDEX.md', 'Run `cto brief` in this worktree to create INDEX.md')
-    : t('切到 cto 檢視', 'Switch to the cto view'));
+    : t('已打開整頁檢視', 'Opened the full view'));
 };
 
 const sendNote = async (n: Note, t: Tr) => {
@@ -207,20 +207,22 @@ function noteBox(n: Note, t: Tr): OrcaNode {
 }
 
 // One worktree's group: sign-off and checks first, then Assumed and Decide in a Collapsible (four rows at most).
-function groupOf(w: Worktree, d: Dashboard, box: InboxItem[], t: Tr): { node: OrcaNode; count: number } {
+// `urgent` is what the header badge counts: everything but Assumed, which needs no action to move on.
+function groupOf(w: Worktree, d: Dashboard, box: InboxItem[], t: Tr): { node: OrcaNode; urgent: number } {
   const p = d.pending ?? EMPTY;
   const top: OrcaNode[] = [
     ...p.signoff.map((s) => signRow(w, s, t)),
     ...p.manual.map((m) => manualRow(w, m, confirmPending(box, w.id, m.id), t)),
   ];
+  const decide = p.leftForUser.filter((f) => !sentAlready(box, w.id, f.file, f.text));
   const side: OrcaNode[] = [
     ...p.assumed.filter((f) => !sentAlready(box, w.id, f.file, f.text)).map((f) => commentRow(w, 'assumed', f, t)),
-    ...p.leftForUser.filter((f) => !sentAlready(box, w.id, f.file, f.text)).map((f) => commentRow(w, 'leftForUser', f, t)),
+    ...decide.map((f) => commentRow(w, 'leftForUser', f, t)),
   ];
   const count = top.length + side.length;
   const more = side.length - SIDE_LIMIT;
   return {
-    count,
+    urgent: top.length + decide.length,
     node: (
       <Card>
         <Stack gap="sm">
@@ -236,7 +238,9 @@ function groupOf(w: Worktree, d: Dashboard, box: InboxItem[], t: Tr): { node: Or
               <Collapsible title={`${t('假設與待決定', 'Assumed and decide')} · ${side.length}`} defaultOpen>
                 <Stack gap="sm">
                   {side.slice(0, SIDE_LIMIT)}
-                  {more > 0 ? <Text muted>{t(`還有 ${more} 項，在整頁檢視看全部`, `${more} more in the full view`)}</Text> : null}
+                  {more > 0
+                    ? <Button variant="ghost" size="sm" onPress={guard(() => openSignoff(w.id, t))}>{t(`還有 ${more} 項，在整頁檢視看全部`, `${more} more in the full view`)}</Button>
+                    : null}
                 </Stack>
               </Collapsible>
             )
@@ -289,7 +293,7 @@ export default function Panel(): OrcaNode {
     }
     if (!d.flow) continue;
     const g = groupOf(w, d, box, t);
-    total += g.count;
+    total += g.urgent;
     groups.push(g.node);
   }
   const others = list.filter((w) => {

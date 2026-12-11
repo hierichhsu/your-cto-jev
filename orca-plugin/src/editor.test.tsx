@@ -637,6 +637,47 @@ test('the stylesheet is one style element in the head, added at mount', async ()
   assert.equal(root.tags('style').length, 0);
 });
 
+const signText = (text: string) => pendingReply([{ path: 'docs/cto_jev/PRODUCT.md', name: 'product', status: 'draft', hash: 'h', text }]);
+const cls = (el: FakeEl) => (el.attrs.get('class') ?? '').split(' ');
+
+test('a table becomes a table: header cells, body rows, no separator row, inside a scroll box', async () => {
+  const { root, callsOf } = await open({ reply: signText('| a | `b` |\n|---|:--|\n| 1 | **2** |') });
+  assert.ok(callsOf('data.get').length > 0);
+  const [table] = root.one('pending').tags('table');
+  assert.ok(table, 'a table element');
+  assert.deepEqual(table.tags('th').map((c) => c.textContent), ['a', 'b']);
+  assert.deepEqual(table.tags('td').map((c) => c.textContent), ['1', '2']);
+  assert.equal(table.tags('code').length, 1, 'inline marks still apply in a cell');
+  assert.ok(!root.one('pending').textContent.includes('---'), 'the separator row is not drawn');
+  assert.ok(flat(root).some((el) => cls(el).includes('table-wrap') && el.children.includes(table)), 'the table scrolls in its own box');
+});
+
+test('numbered lines become an ol, and an unknown paragraph is muted', async () => {
+  const { root, callsOf } = await open({ reply: signText('## 目的\nunknown\n\n1. x\n2. y') });
+  assert.ok(callsOf('data.get').length > 0);
+  const [ol] = root.one('pending').tags('ol');
+  assert.deepEqual(ol?.tags('li').map((li) => li.textContent), ['x', 'y']);
+  const empty = flat(root.one('pending')).filter((el) => cls(el).includes('empty'));
+  assert.deepEqual(empty.map((el) => el.textContent), ['unknown']);
+});
+
+test('the sign-off card drops the doc title and folds a doc past 10 blocks behind Show all', async () => {
+  const blocks = (n: number) => ['# PRODUCT', 'Status: draft', ...Array.from({ length: n }, (_, i) => `## s${i}`)].join('\n');
+  const short = await open({ reply: signText(blocks(10)) });
+  assert.ok(short.callsOf('data.get').length > 0);
+  assert.ok(!short.root.one('pending').tags('h2').some((h) => h.textContent === 'PRODUCT'), 'the card head names the doc already');
+  assert.equal(short.root.all('expand').length, 0);
+  assert.ok(!flat(short.root).some((el) => cls(el).includes('clamp')));
+
+  const long = await open({ reply: signText(blocks(11)) });
+  assert.ok(long.callsOf('data.get').length > 0);
+  assert.equal(long.root.one('expand').textContent, 'Show all');
+  assert.ok(flat(long.root).some((el) => cls(el).includes('clamp')));
+  await long.root.one('expand').press();
+  assert.equal(long.root.one('expand').textContent, 'Collapse');
+  assert.ok(!flat(long.root).some((el) => cls(el).includes('clamp')));
+});
+
 test('only the first Status: line is cto metadata; a later "Status: draft means" line stays in the sign-off text', async () => {
   const text = 'Status: draft\n\nStatus: draft means the doc is not signed yet';
   const { root, callsOf } = await open({

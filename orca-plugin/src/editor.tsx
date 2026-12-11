@@ -27,6 +27,7 @@ const TXT = {
   en: {
     tabs: ['Features', 'Page map', 'Components', 'Product', 'Architecture', 'Screenshots'],
     pending: 'Waiting on sign-off', signNote: 'You sign the version on screen', approve: 'Approve', concept: 'Concept',
+    showAll: 'Show all', collapse: 'Collapse',
     tiles: ['Sign-off', 'Checks', 'Assumed', 'Decide'],
     status: { done: 'Done', active: 'Active', planned: 'Planned' },
     storybook: 'Storybook', noShell: 'Orca cannot open links from this frame', refresh: 'Refresh', retry: 'Retry',
@@ -47,6 +48,7 @@ const TXT = {
   'zh-TW': {
     tabs: ['Features', '頁面地圖', '元件', 'Product', 'Architecture', '截圖'],
     pending: '待簽核', signNote: '你簽的是畫面上這一版', approve: 'Approve', concept: 'CONCEPT 內容',
+    showAll: '展開全文', collapse: '收合',
     tiles: ['待簽核', '待確認', '假設', '待決定'],
     status: { done: '完成', active: '進行中', planned: '規劃中' },
     storybook: 'Storybook', noShell: 'Orca 無法從這個畫面開啟連結', refresh: '重新整理', retry: '重試',
@@ -93,12 +95,24 @@ code{font-family:var(--orca-font-mono);font-size:11px;background:var(--orca-mute
 .sign{background:var(--orca-card);color:var(--orca-card-foreground);border:1px solid var(--orca-border);border-radius:var(--orca-radius);overflow:hidden}
 .sign-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--orca-border)}
 .sign-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--orca-border);background:var(--orca-muted)}
-.doc{max-height:360px;overflow:auto;overflow-wrap:anywhere;padding:4px 14px;line-height:1.6}
-.doc h2,.doc h3,.doc h4{margin:12px 0 4px}
-.doc h2{font-size:16px}
-.doc h3{font-size:14px}
-.doc h4{font-size:13px}
-.doc ul{margin:4px 0;padding-left:20px}
+.doc{overflow-wrap:anywhere;padding:10px 16px 12px;line-height:1.6}
+.doc>:first-child{margin-top:0}
+.doc.clamp{position:relative;max-height:240px;overflow:hidden}
+.doc.clamp::after{content:'';position:absolute;left:0;right:0;bottom:0;height:56px;background:linear-gradient(transparent,var(--orca-card))}
+.expand{display:block;margin:0 16px 10px;background:transparent;border:0;padding:2px 0;color:var(--orca-primary)}
+.expand:hover{background:transparent;color:var(--orca-foreground)}
+.doc h2,.doc h3,.doc h4{font-weight:600;line-height:1.35}
+.doc h2{font-size:16px;margin:18px 0 6px}
+.doc h3{font-size:14px;margin:16px 0 4px;padding-top:12px;border-top:1px solid var(--orca-border)}
+.doc>h3:first-child{padding-top:0;border-top:0}
+.doc h4{font-size:13px;margin:12px 0 2px;color:var(--orca-muted-foreground)}
+ul,ol{margin:4px 0;padding-left:20px}
+li{margin:2px 0}
+.empty{color:var(--orca-muted-foreground);font-style:italic}
+.table-wrap{overflow-x:auto;margin:6px 0}
+table{border-collapse:collapse;font-size:12px;line-height:1.45}
+th,td{border:1px solid var(--orca-border);padding:4px 8px;text-align:left;vertical-align:top}
+th{background:var(--orca-muted);font-weight:600;white-space:nowrap}
 pre{font:inherit;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .tabs{display:flex;gap:2px;border-bottom:1px solid var(--orca-border)}
 .tabs button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--orca-muted-foreground);padding:8px 12px}
@@ -147,30 +161,65 @@ const inline = (text: string, parent: HTMLElement): HTMLElement => {
   });
   return parent;
 };
-// `#` to `###` become h2 to h4 (the card title is the h1 level), `- ` lines a list, each other line a paragraph.
-// `Status:` is cto's metadata; the card head already shows the status.
-const markdown = (text: string): HTMLElement[] => {
+// A table row's cells; the outer pipes are optional.
+const cells = (line: string): string[] => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+// A paragraph that only says the section is not filled in yet.
+const PLACEHOLDER = /^(?:unknown|TBD|待定)$/i;
+// `#` to `###` become h2 to h4 (the card title is the h1 level), `- ` and `1. ` lines lists, `|` lines a table,
+// each other line a paragraph. `Status:` is cto's metadata; the card head already shows the status.
+// `dropTitle`: a sign-off card names the doc in its head, so the doc's own leading `#` title is not drawn again.
+const markdown = (text: string, dropTitle = false): HTMLElement[] => {
   const out: HTMLElement[] = [];
-  let list: HTMLElement | null = null;
+  let list: { el: HTMLElement; tag: string } | null = null;
+  let table: { body: HTMLElement; head: boolean } | null = null;
   let statusSeen = false;
+  let first = true;
   for (const raw of text.split('\n')) {
     const line = raw.trimEnd();
-    const item = /^\s*[-*] (.*)$/.exec(line);
+    if (line.trim() === '') { list = null; table = null; continue; }
+    const isFirst = first;
+    first = false;
+    if (line.trimStart().startsWith('|')) {
+      list = null;
+      if (/^[\s|:-]+$/.test(line)) continue; // the |---|---| separator
+      if (table === null) {
+        const el = make('table');
+        const wrap = make('div', '', '', 'table-wrap');
+        wrap.append(el);
+        out.push(wrap);
+        table = { body: el, head: true };
+      }
+      const tr = make('tr');
+      for (const c of cells(line)) tr.append(inline(c, make(table.head ? 'th' : 'td')));
+      table.body.append(tr);
+      table.head = false;
+      continue;
+    }
+    table = null;
+    const item = /^\s*(?:([-*])|\d+\.) (.*)$/.exec(line);
     if (item !== null) {
-      if (list === null) { list = make('ul'); out.push(list); }
-      list.append(inline(item[1], make('li')));
+      const tag = item[1] === undefined ? 'ol' : 'ul';
+      if (list === null || list.tag !== tag) { list = { el: make(tag), tag }; out.push(list.el); }
+      list.el.append(inline(item[2], make('li')));
       continue;
     }
     list = null;
     const h = /^(#{1,3}) (.*)$/.exec(line);
-    if (h !== null) out.push(inline(h[2], make(`h${h[1].length + 1}`)));
-    else if (line.trim() === '') continue;
+    if (h !== null) {
+      if (!(dropTitle && isFirst && h[1] === '#')) out.push(inline(h[2], make(`h${h[1].length + 1}`)));
+    }
     // Only the first `Status:` line is the metadata; a later line that starts the same way is body text.
     else if (line.startsWith('Status:') && !statusSeen) statusSeen = true;
-    else out.push(inline(line, pre('')));
+    else {
+      const p = inline(line, pre(''));
+      if (PLACEHOLDER.test(line.trim())) p.setAttribute('class', 'empty');
+      out.push(p);
+    }
   }
   return out;
 };
+// A sign-off doc with more blocks than this starts folded behind Show all.
+const FOLD_BLOCKS = 10;
 // Cards of a feature show only what is not done yet; cto's `(files: …)` notes are noise here.
 const taskText = (task: TaskView): string => task.text.replace(/\s*\([a-z]+:[^)]*\)/g, '');
 
@@ -196,6 +245,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   let notice = '';
   let signing: string | null = null; // path of the sign-off whose sign request is in flight
   const stale = new Set<string>(); // sign-off paths whose hash changed under an event reload; Approve waits for a re-read
+  const expanded = new Set<string>(); // sign-off paths opened with Show all; kept across redraws
   let note: { key: string; draft: ItemDraft } | null = null; // the open comment box
   let noteText = '';
   // The open box's input is rebuilt on every draw; focus is put back on the new one when the old one had it.
@@ -464,8 +514,16 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
       const card = make('div', '', '', 'sign');
       const head = make('div', '', '', 'sign-head');
       head.append(make('b', `${s.name} · ${s.status}`), make('span', s.path, '', 'muted'));
-      const doc = make('div', '', '', 'doc');
-      doc.append(...markdown(s.text));
+      const blocks = markdown(s.text, true);
+      const fold = blocks.length > FOLD_BLOCKS;
+      const doc = make('div', '', '', fold && !expanded.has(s.path) ? 'doc clamp' : 'doc');
+      doc.append(...blocks);
+      // Outside the clamped box, so the fold never hides its own button.
+      const more = fold ? make('button', expanded.has(s.path) ? L.collapse : L.showAll, 'expand', 'expand') : null;
+      more?.addEventListener('click', () => {
+        if (!expanded.delete(s.path)) expanded.add(s.path);
+        draw();
+      });
       const foot = make('div', '', '', 'sign-foot');
       const btn = make('button', L.approve, 'approve', 'primary') as HTMLButtonElement;
       btn.disabled = signing === s.path || stale.has(s.path);
@@ -477,7 +535,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
         foot.append(make('div', L.changed, 'stale', 'error'), reread);
       }
       foot.append(btn);
-      card.append(head, doc, foot);
+      card.append(head, doc, ...(more ? [more] : []), foot);
       sec.append(card);
     }
     return sec;

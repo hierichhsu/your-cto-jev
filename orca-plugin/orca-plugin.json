@@ -14,7 +14,7 @@
     "panels": [{ "id": "sidebar", "title": "cto", "icon": "bell", "entry": "src/panel.tsx", "ui": "components" }],
     "events": [{ "on": "agent.status.changed" }, { "on": "workspace.created" }, { "on": "workspace.changed" }, { "on": "workspace.removed" }],
     "customEditors": [
-      { "id": "cto", "title": "cto", "filenames": ["INDEX.md"], "entry": "src/editor.tsx", "priority": "option", "frame": "isolated" }
+      { "id": "cto", "title": "cto", "filenames": ["INDEX.md"], "entry": "src/editor.tsx", "priority": "default", "frame": "isolated" }
     ]
   },
   "capabilities": [

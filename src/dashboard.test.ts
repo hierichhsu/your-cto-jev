@@ -508,3 +508,10 @@ test('the Orca plugin ships with cto and carries the same version', () => {
   assert.deepEqual(shipped.filter((p) => p.startsWith('orca-plugin/') && p !== 'orca-plugin/orca-plugin.json' && !p.startsWith('orca-plugin/src/')), [], 'no other plugin file (.orca/, node_modules)');
   assert.deepEqual(shipped.filter((p) => p.startsWith('orca-plugin/src/') && /\.(test|spec)\./.test(p)), [], 'no plugin test file');
 });
+
+test('INDEX.md opens in the cto view by default', () => {
+  const manifest = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'orca-plugin', 'orca-plugin.json'), 'utf8')) as
+    { contributes: { customEditors: { filenames: string[]; priority?: string }[] } };
+  const editor = manifest.contributes.customEditors.find((e) => e.filenames.includes('INDEX.md'));
+  assert.equal(editor?.priority, 'default');
+});

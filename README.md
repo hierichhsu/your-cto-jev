@@ -358,7 +358,7 @@ The first run installs nothing. It stops with `approval_required` and lists what
   - the agent's state
 
   Worktrees without `docs/cto_jev/` are folded into one group.
-- **Full view.** Open `docs/cto_jev/INDEX.md` and switch the editor to the `cto` view. It has:
+- **Full view.** Press 打開簽核 / Open sign-off in the sidebar, or open `docs/cto_jev/INDEX.md`: it opens in the `cto` view (the view toggle goes back to the Markdown source). It has:
   - a row of counts
   - each draft doc in full, with Approve under it
   - tabs: Features, page map, components, Product, Architecture, screenshots
