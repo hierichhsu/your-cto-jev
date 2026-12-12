@@ -103,7 +103,7 @@ export type FocusOutput = { focused: boolean }
  * Which of a file's same-text lines are already answered, in the sidebar and the full view: each answer, in order, takes the
  * not yet taken line nearest the line it was sent from (lines move when the agent rewrites the ones above). Returns the
  * index in `lines` of each answered line, mapped to the index of its answer.
- * shortcut: once one of two same-text lines is rewritten, an answer to it can land on the other; upgrade if that is reported.
+ * shortcut: once one of two same-text lines is rewritten or deleted, an answer to it can land on the other; upgrade if that is reported.
  */
 export function answeredLines(lines: number[], sentFrom: (number | null)[]): Map<number, number> {
   const taken = new Map<number, number>();

@@ -1052,7 +1052,9 @@ test('review gate: a prompt that leaves changed paths out blocks with the re-dis
   byKey({ review_unresolved: 0.1, review_prompt: 0.95 });
   const narrow = await commit(root);
   assert.equal(narrow.code, 1);
-  assert.match(narrow.stderr.join('\n'), /covering the whole change/);
+  // MOD-15: the reason asks for every changed path, not a whole re-read, so a narrow re-review is not pushed back to one.
+  assert.match(narrow.stderr.join('\n'), /lists every changed path/);
+  assert.doesNotMatch(narrow.stderr.join('\n'), /covering the whole change/);
   assert.doesNotMatch(narrow.stderr.join('\n'), /P1 findings/);
 
   review(root, 'P1 src/b.ts: missing guard', 'cto-reviewer', 'Review src/a.ts and src/b.ts for P1 bugs.');
@@ -1060,7 +1062,7 @@ test('review gate: a prompt that leaves changed paths out blocks with the re-dis
   const p1 = await commit(root);
   assert.equal(p1.code, 1);
   assert.match(p1.stderr.join('\n'), /P1 findings that are not handled/);
-  assert.doesNotMatch(p1.stderr.join('\n'), /covering the whole change/);
+  assert.doesNotMatch(p1.stderr.join('\n'), /leaves changed paths out/);
 });
 
 test('review gate: the prompt question leaves focus areas, P1 definitions and "do not hunt for X" out of its reason', async () => {

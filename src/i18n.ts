@@ -31,7 +31,7 @@ export const personaDict: Record<Lang, Record<Signal, string>> = {
     done_unverified: '說做完了？證據呢？最後一次改程式之後，我沒看到通過的測試或建置，或是你打勾的計畫項目沒有證據。先跑相關的檢查，看到通過再收工；真的跑不了，就老實告訴使用者哪些還沒驗證。',
     signoff_approved: '使用者點頭了。Review 列的文件我替他簽核，之後要改受保護的內容，先改回 draft 再重發 Review。',
     review_unresolved: '審核列出的 P1 還沒處理完。Commit 已攔下：修掉 P1 或在 REVIEW.md 寫明反駁，然後派 cto-reviewer 重審：prompt 照樣列出每個改動的路徑，要它確認 P1 修好了，並讀修正改到的程式碼和呼叫端。',
-    review_prompt: '派審核的 prompt 漏掉了改動的部分，或規定了結論。Commit 已攔下：用涵蓋整份改動的 prompt 重新派 cto-reviewer，結論交給它。',
+    review_prompt: '派審核的 prompt 漏掉了改動的部分，或規定了結論。Commit 已攔下：用列出每個改動路徑的 prompt 重新派 cto-reviewer（重審可以只要求確認修正和它的呼叫端），結論交給它。',
     code_complexity: '複雜度超標，過度工程化。這次不擋，但趕快重構。',
   },
   en: {
@@ -45,7 +45,7 @@ export const personaDict: Record<Lang, Record<Signal, string>> = {
     done_unverified: 'Done, you say? Show me. Nothing passing ran after your last code change, or the plan items you checked off have no evidence. Run the relevant tests or build and see them pass before you stop; if you really cannot, tell the user plainly what is still unverified.',
     signoff_approved: 'The user said yes. I signed off the docs on the Review line; to change protected content later, set them back to draft and resend Review.',
     review_unresolved: 'The review lists P1 findings that are not handled. Commit BLOCKED: fix the P1s or contest them in REVIEW.md, then re-dispatch cto-reviewer: the prompt still lists every changed path and asks it to confirm the P1s are fixed and read the code the fix changed plus its callers.',
-    review_prompt: 'The dispatch prompt leaves changed paths out or dictates the verdict. Commit BLOCKED: re-dispatch cto-reviewer with a prompt covering the whole change.',
+    review_prompt: 'The dispatch prompt leaves changed paths out or dictates the verdict. Commit BLOCKED: re-dispatch cto-reviewer with a prompt that lists every changed path (a re-review may ask only for the fixes and their callers) and leaves the verdict to it.',
     code_complexity: 'Over-engineered. Not blocking this time, but refactor it.',
   },
 };
