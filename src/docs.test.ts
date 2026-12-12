@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -145,15 +145,23 @@ test('cto docs: Jev failure or a malformed answer fails open; nothing to ask mea
   assert.equal(calls, 0);
 });
 
-// Temp repo with the files committed; `cfg` is .cto.json (undefined: none, so the verify command is detected or unknown).
-function alignRepo(files: Record<string, string>, cfg?: string) {
-  const repo = mkdtempSync(join(tmpdir(), 'cto-align-'));
-  const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env } });
-  const put = (file: string, text: string) => { mkdirSync(dirname(join(repo, file)), { recursive: true }); writeFileSync(join(repo, file), text); };
+// one `git init` with its config for the file; each alignRepo copies it (a git spawn costs ~85 ms on Windows, a copy ~20 ms)
+const alignTemplate = (() => {
+  const d = mkdtempSync(join(tmpdir(), 'cto-align-tpl-'));
+  const g = (...args: string[]) => execFileSync('git', args, { cwd: d, encoding: 'utf8', env: { ...process.env } });
   g('init', '-q');
   g('config', 'user.email', 't@example.com');
   g('config', 'user.name', 't');
   g('config', 'core.autocrlf', 'false');
+  return d;
+})();
+
+// Temp repo with the files committed; `cfg` is .cto.json (undefined: none, so the verify command is detected or unknown).
+function alignRepo(files: Record<string, string>, cfg?: string) {
+  const repo = mkdtempSync(join(tmpdir(), 'cto-align-'));
+  cpSync(alignTemplate, repo, { recursive: true });
+  const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env } });
+  const put = (file: string, text: string) => { mkdirSync(dirname(join(repo, file)), { recursive: true }); writeFileSync(join(repo, file), text); };
   for (const [file, text] of Object.entries(files)) put(file, text);
   if (cfg !== undefined) put('.cto.json', cfg);
   g('add', '.');

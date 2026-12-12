@@ -178,6 +178,23 @@ function gateRepo(cfg: object = {}, settings = '.claude/settings.local.json', ba
   cpSync(template, root, { recursive: true, preserveTimestamps: true }); // timestamps kept, so the copied index still matches the files
   return root;
 }
+// The same committed setup as gateRepo, but src/ is not tracked: for tests about an untracked or new src/.
+let noSrcTemplate: string | undefined;
+function noSrcRepo() {
+  if (!noSrcTemplate) {
+    const root = flowRepo();
+    writeFileSync(join(root, '.cto.json'), '{}');
+    writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
+    wire(root, '.claude/settings.local.json');
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'base');
+    noSrcTemplate = root;
+  }
+  const root = mkdtempSync(join(tmpdir(), 'cto-'));
+  cpSync(noSrcTemplate, root, { recursive: true, preserveTimestamps: true });
+  return root;
+}
 /** Runs fn with Date.now moving 1 s per read: the brain lock's 2 s wait ends after a few reads, without sleeping. */
 function withLockClock<T>(fn: () => T): T {
   const real = Date.now;
@@ -1399,19 +1416,25 @@ test('guards: git config core.hooksPath with no value is a read; with a value it
 // ---------- round 11 ----------
 
 /** gateRepo one folder down: the git top is the parent, and .cto.json, the flow and src/ sit in app/. */
+let subTemplate: string | undefined; // the git top, with app/ inside it
 function subGateRepo() {
-  const root = join(mkdtempSync(join(tmpdir(), 'cto-top-')), 'app');
-  renameSync(flowRepo(), root);
-  mkdirSync(join(root, 'src'));
-  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
-  writeFileSync(join(root, '.cto.json'), '{}');
-  writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
-  wire(root, '.claude/settings.local.json');
-  const top = join(root, '..');
-  git(top, 'init', '-q', '-b', 'main');
-  git(top, 'add', '.');
-  git(top, 'commit', '-qm', 'base');
-  return root;
+  if (!subTemplate) {
+    const top = mkdtempSync(join(tmpdir(), 'cto-top-'));
+    const root = join(top, 'app');
+    renameSync(flowRepo(), root);
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+    writeFileSync(join(root, '.cto.json'), '{}');
+    writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
+    wire(root, '.claude/settings.local.json');
+    git(top, 'init', '-q', '-b', 'main');
+    git(top, 'add', '.');
+    git(top, 'commit', '-qm', 'base');
+    subTemplate = top;
+  }
+  const top = mkdtempSync(join(tmpdir(), 'cto-top-'));
+  cpSync(subTemplate, top, { recursive: true, preserveTimestamps: true });
+  return join(top, 'app');
 }
 
 test('review gate: a .cto.json below the git top gates its own src/ (staged and unstaged), a review of the same tree passes', async () => {
@@ -1530,13 +1553,7 @@ test('review gate: a src/ folder git does not track leaves the code rule alone: 
 
 test('review gate: an untracked file in src/ does not turn the src/ rule on: a lib/ change stays gated', async () => {
   jevGate(0.1);
-  const root = flowRepo();
-  writeFileSync(join(root, '.cto.json'), '{}');
-  writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
-  wire(root, '.claude/settings.local.json');
-  git(root, 'init', '-q', '-b', 'main');
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'base');
+  const root = noSrcRepo();
   mkdirSync(join(root, 'src'));
   writeFileSync(join(root, 'src', 'x.ts'), 'export const x = 1;\n');
   mkdirSync(join(root, 'lib'));
@@ -1673,13 +1690,7 @@ test('review gate: a linked worktree with no Claude wiring of its own is gated b
 
 test('review gate: a review taken before git add of a new src/ still matches after git add -A (untracked src/ counts already)', async () => {
   jevGate(0.1);
-  const root = flowRepo();
-  writeFileSync(join(root, '.cto.json'), '{}');
-  writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
-  wire(root, '.claude/settings.local.json');
-  git(root, 'init', '-q', '-b', 'main');
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'base');
+  const root = noSrcRepo();
   mkdirSync(join(root, 'src'));
   writeFileSync(join(root, 'src', 'new.ts'), 'export const n = 1;\n');
   writeFileSync(join(root, 'util.ts'), 'export const u = 1;\n');

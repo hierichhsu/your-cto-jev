@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
@@ -13,14 +13,20 @@ process.env.GIT_CONFIG_GLOBAL = join(mkdtempSync(join(tmpdir(), 'cto-gitconfig-'
 writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 
+// one `git init` for the file; each repo copies it, since a git spawn costs ~85 ms on Windows and a copy costs ~20 ms
+const gitTemplate = (() => {
+  const d = mkdtempSync(join(tmpdir(), 'cto-brief-tpl-'));
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'init', '-q'], { cwd: d });
+  return d;
+})();
 const repo = (files: Record<string, string>) => {
   const root = mkdtempSync(join(tmpdir(), 'cto-brief-'));
+  cpSync(gitTemplate, root, { recursive: true });
   for (const [f, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     writeFileSync(join(root, f), body);
   }
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: root });
-  git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'init');
   return root;
@@ -456,12 +462,12 @@ const FLOW_LINE = 'Flow since v1.0.0 · 1 reviews · per review: rounds 2.0 · P
 /** A repo whose one commit is dated `at` and tagged `tag` when given: the flow windows read both dates. */
 const datedRepo = (files: Record<string, string>, at: string, tag?: string) => {
   const root = mkdtempSync(join(tmpdir(), 'cto-brief-'));
+  cpSync(gitTemplate, root, { recursive: true });
   for (const [f, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     writeFileSync(join(root, f), body);
   }
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: root, env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } });
-  git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'init');
   if (tag) git('tag', tag);

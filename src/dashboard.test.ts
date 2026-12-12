@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -18,13 +18,15 @@ process.env.CTO_LANG = 'en';
 const git = (root: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8' });
 
+// one `git init` for the file; each repo copies it, since a git spawn costs ~85 ms on Windows and a copy costs ~20 ms
+const gitTemplate = (() => { const d = mkdtempSync(join(tmpdir(), 'cto-dash-tpl-')); git(d, 'init', '-q'); return d; })();
 const repo = (files: Record<string, string>) => {
   const root = mkdtempSync(join(tmpdir(), 'cto-dash-'));
+  cpSync(gitTemplate, root, { recursive: true });
   for (const [f, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     writeFileSync(join(root, f), body);
   }
-  git(root, 'init', '-q');
   git(root, 'add', '.');
   git(root, 'commit', '-qm', 'init');
   return root;
@@ -62,9 +64,10 @@ const REVIEW = [
   '',
 ].join('\n');
 
-/** One repo with every kind of content the dashboard reads. Shots are added by withShots. */
+/** One repo with every kind of content the dashboard reads. Shots are added by withShots. Built once; each call copies it. */
+let richTemplate: string | undefined;
 function richRepo() {
-  return repo({
+  richTemplate ??= repo({
     'docs/cto_jev/PRODUCT.md': PRODUCT,
     'docs/cto_jev/ARCHITECTURE.md': ARCHITECTURE,
     'docs/cto_jev/UX.md': UX,
@@ -85,6 +88,9 @@ function richRepo() {
     'src/orders/List.tsx': "import { Button } from '../ui/Button';\nexport const List = Button;\n",
     '.cto-brain.json': JSON.stringify({ dashboard_done: [{ id: 'c1a2b3c4d', where: 'docs/cto_jev/features/orders/SPEC.md:14', at: '2026-12-09T00:00:00.000Z' }] }),
   });
+  const root = mkdtempSync(join(tmpdir(), 'cto-dash-'));
+  cpSync(richTemplate, root, { recursive: true });
+  return root;
 }
 
 /** Shots for ORD-1 (used by Button), USR-1 (feature users neither uses nor plans Button) and ZZ-1 (no feature), under the repo's shots dir. */
