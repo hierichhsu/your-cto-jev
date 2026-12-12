@@ -250,6 +250,15 @@ test('DASH-56 pending.leftForUser: an item that points to a task of its feature 
   assert.deepEqual(dashboardData(root).pending!.leftForUser.map((x) => x.text.trim()), ['- P3 b → X-99 (typo).', '- P3 c']);
 });
 
+test('DASH-57 pending.leftForUser: an item that points to another feature task is still listed', () => {
+  const root = repo({
+    'docs/cto_jev/features/x/TASKS.md': '- [ ] X-7 fix a (files: src/a/)\n',
+    'docs/cto_jev/features/x/REVIEW.md': '## 2026-12-05\n- Round 1: P1 0\n- Left for the user:\n  - P3 d → Y-3 (other feature).\n',
+    'docs/cto_jev/features/y/TASKS.md': '- [ ] Y-3 fix d (files: src/d/)\n',
+  });
+  assert.deepEqual(dashboardData(root).pending!.leftForUser.map((x) => x.text.trim()), ['- P3 d → Y-3 (other feature).']);
+});
+
 test('pending.manual: text split at the last " @ "; bare manual has where null; checked tasks not listed', () => {
   const d = dashboardData(richRepo());
   assert.deepEqual(d.pending!.manual, [{ id: 'ORD-2.1', feature: 'orders', file: 'docs/cto_jev/features/orders/TASKS.md', line: 4, what: '顏色', where: 'http://localhost:3000/x', task: '  - [ ] ORD-2.1 子 task (files: src/orders/)' }]);

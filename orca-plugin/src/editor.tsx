@@ -3,7 +3,7 @@
 import type {
   DataGetOutput, Dashboard, Doc, FeatureView, Found, ItemDraft, Lang, ItemSendOutput, ShotReadOutput, SignOutput, TaskView, Worktree, WorktreesOutput,
 } from './protocol';
-import { REPLIES } from './protocol';
+import { REPLIES, answeredLines } from './protocol';
 
 // Agent events carry workspaceListId; workspace events carry the id under context.workspaceId.
 type FramePayload = { workspaceListId?: string; context?: { workspaceId?: string } };
@@ -279,9 +279,12 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   const expanded = new Set<string>(); // worktree id and sign-off path opened with Show all; kept across redraws
   // The open text box: a comment, a 不對… correction (`prefix` goes before the typed text) or a manual problem (`taskId`).
   let note: { key: string; draft: ItemDraft; prefix: string; taskId: string | null } | null = null;
-  // Answers sent from this view, by worktree and file:line, so the row shows what went instead of its buttons.
+  // Answers sent from this view, by worktree, file and line text, each with the line it was sent from, so the row shows what
+  // went instead of its buttons; same-text lines are told apart by answeredLines.
   // shortcut: kept in memory only, so a refresh or a reopen shows the buttons again; read the inbox here if that confuses.
-  const sent = new Map<string, string>();
+  const sent = new Map<string, { line: number | null; shown: string }[]>();
+  // The lines of each row's same-text group in its file, as listed when the row was drawn.
+  const peers = new WeakMap<ItemDraft, number[]>();
   let noteText = '';
   // The open box's input is rebuilt on every draw; focus is put back on the new one when the old one had it.
   let noteInput: HTMLInputElement | null = null;
@@ -356,6 +359,16 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   // Sends the open comment; its draft is the one its 留言 button was pressed on.
   // File and quote, not the line, as the sidebar: lines move when the agent rewrites the ones above.
   const sentKey = (draft: ItemDraft) => `${id}|${draft.file ?? ''}|${draft.quote ?? ''}`;
+  const rowKey = (draft: ItemDraft) => `${sentKey(draft)}|${draft.line ?? ''}`;
+  // What was sent from this row, or undefined.
+  const sentFrom = (draft: ItemDraft): string | undefined => {
+    const marks = sent.get(sentKey(draft)) ?? [];
+    if (marks.length === 0) return undefined;
+    const lines = peers.get(draft) ?? [draft.line ?? 0];
+    const a = answeredLines(lines, marks.map((m) => m.line)).get(lines.indexOf(draft.line ?? 0));
+    return a === undefined ? undefined : marks[a].shown;
+  };
+  const markSent = (draft: ItemDraft, shown: string) => sent.set(sentKey(draft), [...(sent.get(sentKey(draft)) ?? []), { line: draft.line, shown }]);
   const busy = new Set<string>(); // rows whose one-click answer is in flight
   // One reply: `item.send`, or `manual` for a check (`taskId`). True when the worker took it; otherwise the notice says why.
   const deliver = async (draft: ItemDraft, text: string, taskId: string | null, ok = false): Promise<boolean> => {
@@ -375,11 +388,11 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
   };
   // A one-click answer; the row then shows what was sent. A row already answered or still sending sends nothing.
   const answer = async (draft: ItemDraft, text: string, taskId: string | null = null, ok = false, shown = text): Promise<void> => {
-    const k = sentKey(draft);
-    if (busy.has(k) || sent.has(k)) return;
+    const k = rowKey(draft);
+    if (busy.has(k) || sentFrom(draft) !== undefined) return;
     busy.add(k);
     try {
-      if (await deliver(draft, text, taskId, ok)) sent.set(k, shown);
+      if (await deliver(draft, text, taskId, ok)) markSent(draft, shown);
     } finally {
       busy.delete(k);
     }
@@ -393,7 +406,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     const { draft, prefix, taskId } = note;
     if (await deliver(draft, prefix + text, taskId)) {
       // A plain comment leaves the row's answer buttons; a correction or a problem is the row's answer.
-      if (prefix !== '' || taskId !== null) sent.set(sentKey(draft), prefix + text);
+      if (prefix !== '' || taskId !== null) markSent(draft, prefix + text);
       note = null;
       noteText = '';
     }
@@ -556,11 +569,15 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     b.addEventListener('click', onClick);
     return b;
   };
-  const draftOf = (kind: 'assumed' | 'leftForUser', f: Found): ItemDraft => ({ kind, file: f.file, line: f.line, quote: f.text, text: '' });
+  const draftOf = (kind: 'assumed' | 'leftForUser', f: Found, found: Found[]): ItemDraft => {
+    const draft: ItemDraft = { kind, file: f.file, line: f.line, quote: f.text, text: '' };
+    peers.set(draft, found.filter((g) => g.file === f.file && g.text === f.text).map((g) => g.line));
+    return draft;
+  };
   // A row's answer buttons, or what was already sent from it.
   const answerRow = (draft: ItemDraft, buttons: HTMLElement[]): HTMLElement => {
     const row = make('div', '', '', 'act');
-    const done = sent.get(sentKey(draft));
+    const done = sentFrom(draft);
     if (done === undefined) row.append(...buttons);
     else row.append(make('span', `${t().sent}${done}`, 'sent', 'muted'));
     return row;
@@ -589,7 +606,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
         make('div', m.where === null ? m.what : `${m.what} · ${m.where}`),
         answerRow(draft, [
           button(L.confirm, 'confirm', () => { void answer(draft, '', m.id, true, L.confirm); }, 'primary'),
-          noteSlot(L.problem, 'problem', `${sentKey(draft)}|problem`, draft, '', m.id, 'act'),
+          noteSlot(L.problem, 'problem', `${rowKey(draft)}|problem`, draft, '', m.id, 'act'),
         ]),
       ]));
     }
@@ -604,8 +621,8 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     const R = REPLIES[lang()];
     const sec = section('assumed', L.tiles[2]);
     for (const file of [...new Set(found.map((f) => f.file))]) {
-      const rows = found.filter((f) => f.file === file).map((f) => ({ f, draft: draftOf('assumed', f) }));
-      const open = rows.filter((r) => !sent.has(sentKey(r.draft)));
+      const rows = found.filter((f) => f.file === file).map((f) => ({ f, draft: draftOf('assumed', f, found) }));
+      const open = rows.filter((r) => sentFrom(r.draft) === undefined);
       const head = make('div', '', '', 'group-head');
       head.append(make('span', file, '', 'muted'), make('span', '', '', 'grow'));
       if (open.length > 0) {
@@ -622,7 +639,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
           pre(f.text.replace(/^\s*(?:[-*]\s+)?(?:Assumed:\s*)?/, '')),
           answerRow(draft, [
             button(L.correct, 'correct', () => { void answer(draft, R.correct); }, 'primary'),
-            noteSlot(L.wrong, 'wrong', `${sentKey(draft)}|wrong`, draft, R.wrong, null, 'act'),
+            noteSlot(L.wrong, 'wrong', `${rowKey(draft)}|wrong`, draft, R.wrong, null, 'act'),
           ]),
         ]));
       }
@@ -638,7 +655,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     const R = REPLIES[lang()];
     const sec = section('decide', L.tiles[3]);
     for (const f of found) {
-      const draft = draftOf('leftForUser', f);
+      const draft = draftOf('leftForUser', f, found);
       sec.append(item(null, draft, [
         make('div', `${f.file}:${f.line}`, '', 'muted'),
         pre(f.text),

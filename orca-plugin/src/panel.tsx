@@ -7,7 +7,7 @@ import type { OrcaNode, PanelContext } from 'orca';
 import type {
   Dashboard, DataGetOutput, DashboardPending, Found, InboxItem, ItemDraft, Lang, ManualItem, Worktree, WorktreeState,
 } from './protocol';
-import { REPLIES } from './protocol';
+import { REPLIES, answeredLines } from './protocol';
 
 const INDEX = 'docs/cto_jev/INDEX.md';
 const INBOX = 'inbox';
@@ -111,8 +111,12 @@ const openNote = (n: Note) => {
 
 const keyOf = (id: string, d: ItemDraft, taskId: string | null) => [id, d.kind, d.file ?? '', d.line ?? '', taskId ?? ''].join('|');
 // A pending line that the inbox already holds (same file and quoted line) is not waiting any more: its status shows in the replies list.
-const sentAlready = (box: InboxItem[], id: string, file: string, text: string) =>
-  box.some((i) => i.workspace === id && i.file === file && i.quote === text);
+// Same-text lines of a file each need their own answer, matched by line (answeredLines).
+const waiting = (box: InboxItem[], id: string, found: Found[]): Found[] => found.filter((f) => {
+  const same = found.filter((g) => g.file === f.file && g.text === f.text);
+  const from = box.filter((i) => i.workspace === id && i.file === f.file && i.quote === f.text).map((i) => i.line);
+  return !answeredLines(same.map((g) => g.line), from).has(same.indexOf(f));
+});
 // Only an unhandled confirm disables Confirm; a problem report never counts as a confirm.
 const confirmPending = (box: InboxItem[], id: string, taskId: string) =>
   box.some((i) => i.workspace === id && i.kind === 'manual' && i.handled === null
@@ -235,9 +239,9 @@ function groupOf(w: Worktree, d: Dashboard, box: InboxItem[], t: Tr): { node: Or
     ...p.signoff.map((s) => signRow(w, s, t)),
     ...p.manual.map((m) => manualRow(w, m, confirmPending(box, w.id, m.id), t)),
   ];
-  const decide = p.leftForUser.filter((f) => !sentAlready(box, w.id, f.file, f.text));
+  const decide = waiting(box, w.id, p.leftForUser);
   const side: OrcaNode[] = [
-    ...p.assumed.filter((f) => !sentAlready(box, w.id, f.file, f.text)).map((f) => commentRow(w, 'assumed', f, t)),
+    ...waiting(box, w.id, p.assumed).map((f) => commentRow(w, 'assumed', f, t)),
     ...decide.map((f) => commentRow(w, 'leftForUser', f, t)),
   ];
   const count = top.length + side.length;

@@ -171,6 +171,18 @@ test('a pending line the inbox already holds is not waiting; its status shows in
   assert.ok(p.find({ text: 'Sent to claude' }));
 });
 
+test('two lines with the same text keep their own sent mark', async () => {
+  // Two identical lines at 12 and 20; the inbox holds the answer to line 20 only, so line 12 still waits.
+  const h = harness({
+    dashes: { A: withPending({ assumed: [assumed, { ...assumed, line: 20 }] }) },
+    inbox: [inboxItem({ line: 20 })],
+    worktrees: [wt('A')],
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.equal(p.findAll({ text: 'Comment' }).length, 1, 'line 12 still waits');
+});
+
 test('a handled reply opens the file it was written to', async () => {
   const h = harness({
     inbox: [inboxItem({ handled: { where: 'a.md:3', at: '2026-12-10T00:00:00.000Z' } })],

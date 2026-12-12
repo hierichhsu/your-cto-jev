@@ -924,6 +924,23 @@ test('an answered line that moves up stays sent', async () => {
   assert.equal(root.one('sent').textContent, 'Sent: Correct as written');
 });
 
+test('two lines with the same text keep their own sent mark', async () => {
+  const F = 'docs/cto_jev/features/a/SPEC.md';
+  const assumed = [{ file: F, line: 3, text: '- Assumed: same' }, { file: F, line: 5, text: '- Assumed: same' }];
+  const reply: Reply = (name) => {
+    if (name === 'worktrees') return WTS;
+    if (name !== 'data.get') return { ok: true, sent: true };
+    return dashFor({ pending: { signoff: [], manual: [], assumed, leftForUser: [] } });
+  };
+  const { root, callsOf } = await open({ reply });
+  assert.ok(callsOf('data.get').length > 0);
+  await root.one('assumed').all('correct')[1].press();
+  await settle();
+  assert.equal(callsOf('item.send').length, 1);
+  assert.equal(root.one('assumed').all('correct').length, 1, 'line 3 keeps its button');
+  assert.equal(root.one('assumed').all('sent').length, 1, 'only line 5 shows sent');
+});
+
 test('an unclosed backtick splits', async () => {
   const { root, callsOf } = await open({ reply: signText('| a | b |\n|---|---|\n| it`s | x |') });
   assert.ok(callsOf('data.get').length > 0);
