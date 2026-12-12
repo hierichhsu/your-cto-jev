@@ -1145,6 +1145,26 @@ test('MOD-12 review gate: the second of split commits of a re-reviewed tree stil
   assert.match(sent.state, /Round 1: review src\/a\.ts and src\/b\.ts\./);
 });
 
+test('MOD-14 review gate: a re-review recorded before firstPrompt existed still gets Earlier rounds from the reviews before it', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  review(root, 'P1 src/a.ts:1 a is never validated', 'cto-reviewer', 'Round 1: review src/a.ts.');
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = Number(2);\n');
+  review(root, 'No findings', 'cto-reviewer', 'Round 2: confirm the P1 at src/a.ts:1 is fixed.');
+  // As an older cto recorded it: no firstPrompt field.
+  const p = join(root, '.cto-brain.json'); const b = JSON.parse(readFileSync(p, 'utf8'));
+  for (const r of b.reviews) delete r.firstPrompt;
+  writeFileSync(p, JSON.stringify(b));
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent, 'Jev was asked the prompt question');
+  assert.match(sent.state, /Earlier rounds[\s\S]*Round 1: review src\/a\.ts\./);
+});
+
 test('MOD-13 review gate: an earlier review of the same tree is not an earlier round', async () => {
   jevGate(0.1);
   const root = gateRepo();

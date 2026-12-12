@@ -657,7 +657,7 @@ export function recordReview(raw: any, { root, now }: Env): HookOutput {
       const prompt = starts[i].prompt;
       brain.review_start![sessionId] = starts.filter((_, j) => j !== i);
       const firstPrompt = firstRoundPrompt(brain.reviews ?? [], sessionId, diffHash, headMs);
-      brain.reviews = [...(brain.reviews ?? []), { at: (now ?? Date.now)(), sessionId, diffHash, text: text.slice(0, REVIEW_TEXT_CHARS), prompt, ...(firstPrompt && { firstPrompt }) }].slice(-REVIEWS_KEPT);
+      brain.reviews = [...(brain.reviews ?? []), { at: (now ?? Date.now)(), sessionId, diffHash, text: text.slice(0, REVIEW_TEXT_CHARS), prompt, firstPrompt: firstPrompt ?? '' }].slice(-REVIEWS_KEPT);
       return true;
     });
   } catch { /* a lost record only means one more review */ }
@@ -685,8 +685,11 @@ function firstRoundPrompt(reviews: Review[], sessionId: string, diffHash: string
  * The state part for a re-review: the first round's prompt shows the whole change was read once. No earlier P1 lines: the P1
  * question reads the same state, and a fixed P1 there would read as unresolved.
  */
-const earlierRounds = (review: Review): string =>
-  review.firstPrompt ? `Earlier rounds (this session, since the commit before the first round). First round dispatch prompt:\n${maskSensitiveState(review.firstPrompt)}\n\n` : '';
+function earlierRounds(root: string, reviews: Review[], review: Review): string {
+  // No field at all: recorded by a cto before firstPrompt existed; work it out now from the reviews recorded before it.
+  const first = review.firstPrompt ?? (review.sessionId ? firstRoundPrompt(reviews.filter((r) => r !== review && r.at <= review.at), review.sessionId, review.diffHash, headTimeMs(root)) : undefined);
+  return first ? `Earlier rounds (this session, since the commit before the first round). First round dispatch prompt:\n${maskSensitiveState(first)}\n\n` : '';
+}
 // One review of exactly the working tree. Its P1s are unfixed by definition, unless REVIEW.md contests them.
 const reviewQ: JevQuestion = {
   type: 'noul',
@@ -816,7 +819,7 @@ export async function reviewGate(rawDiff: string, cfg: CtoConfig, brain: Brain, 
   }
 
   const prompt = review.prompt ? `Dispatch prompt (written by the coding agent):\n${maskSensitiveState(review.prompt)}\n\n` : '';
-  const rounds = review.prompt ? earlierRounds(review) : '';
+  const rounds = review.prompt ? earlierRounds(root, brain.reviews ?? [], review) : '';
   const state = `Code review of the current working tree:\n${maskSensitiveState(review.text)}\n\n${prompt}${rounds}` +
     `Paths the change touches:\n${code.slice(0, 300).join('\n')}\n\nREVIEW.md (latest part):\n${maskSensitiveState(reviewMdTail(root)) || '(none)'}`;
   const questions: Record<string, JevQuestion> = { review_unresolved: reviewQ, ...(review.prompt && { review_prompt: reviewPromptQ }) };
