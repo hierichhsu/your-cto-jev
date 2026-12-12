@@ -113,9 +113,12 @@ function assumedLines(root: string, stage: Stage, rows: FeatureRow[]): Found[] {
 }
 
 /** `Left for the user` items of each feature's last dated review section, read as parseReviews reads them. */
-function leftForUser(root: string, rows: FeatureRow[]): Found[] {
+function leftForUser(root: string, rows: FeatureRow[], tasks: Task[]): Found[] {
   return rows.flatMap((row) => {
     const file = `${FLOW_DIR}/features/${row.slug}/REVIEW.md`;
+    const ids = new Set(tasks.filter((t) => t.feature === row.slug).map((t) => t.id));
+    // An item already filed as a task of this feature (`→ X-7`) is no longer the user's to decide.
+    const filed = (l: string) => [...l.matchAll(/→\s*([A-Za-z][\w-]*-\d+(?:\.\d+)*)/g)].some((m) => ids.has(m[1]));
     const last = reviewEntries(readOpt(root, file) ?? '').at(-1);
     if (!last) return [];
     let inLeft = false;
@@ -124,7 +127,7 @@ function leftForUser(root: string, rows: FeatureRow[]): Found[] {
       if (!inLeft || l.trim() === '') return [];
       // A column-0 line that is not a bullet ends the list; blank lines do not.
       if (!/^\s/.test(l) && !/^-\s/.test(l)) { inLeft = false; return []; }
-      return LEFT_ITEM.test(l) ? [{ file, line: last.start + 1 + i, text: l }] : [];
+      return LEFT_ITEM.test(l) && !filed(l) ? [{ file, line: last.start + 1 + i, text: l }] : [];
     });
   });
 }
@@ -193,7 +196,7 @@ export function dashboardData(root: string, opts: { pending?: boolean } = {}): D
   const pending: Pending = {
     signoff: part<Draft[]>('pending.signoff', [], () => signoffDrafts(r, stage, rows, issues)),
     assumed: part<Found[]>('pending.assumed', [], () => assumedLines(r, stage, rows)),
-    leftForUser: part<Found[]>('pending.leftForUser', [], () => leftForUser(r, rows)),
+    leftForUser: part<Found[]>('pending.leftForUser', [], () => leftForUser(r, rows, tasks)),
     manual: manualItems(r, tasks),
   };
   const done = loadBrain(r).dashboard_done;
