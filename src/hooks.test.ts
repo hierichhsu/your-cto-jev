@@ -1121,6 +1121,44 @@ test('MOD-11 review gate: no Earlier rounds part for a first review, an earlier 
   assert.ok(old && !/Earlier rounds/.test(old.state), 'before HEAD');
 });
 
+test('MOD-12 review gate: the second of split commits of a re-reviewed tree still gets Earlier rounds', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  writeFileSync(join(root, 'src', 'b.ts'), 'export const b = 2;\n');
+  review(root, 'P1 src/a.ts:1 a is never validated', 'cto-reviewer', 'Round 1: review src/a.ts and src/b.ts.');
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = Number(2);\n');
+  review(root, 'No findings', 'cto-reviewer', 'Round 2: confirm the P1 at src/a.ts:1 is fixed; read the code changed since round 1 and its callers.');
+  // Both rounds ten seconds back, so the first partial commit is newer than them, as in a real wave.
+  const p = join(root, '.cto-brain.json'); const b = JSON.parse(readFileSync(p, 'utf8'));
+  for (const r of b.reviews) r.at -= 10_000;
+  writeFileSync(p, JSON.stringify(b));
+  git(root, 'add', 'src/b.ts');
+  git(root, 'commit', '-qm', 'part one');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent, 'Jev was asked the prompt question');
+  assert.match(sent.state, /Earlier rounds/);
+  assert.match(sent.state, /Round 1: review src\/a\.ts and src\/b\.ts\./);
+});
+
+test('MOD-13 review gate: an earlier review of the same tree is not an earlier round', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  review(root, 'P3 naming', 'cto-reviewer', 'First look: review src/a.ts.');
+  review(root, 'No findings', 'cto-reviewer', 'Second look: review src/a.ts.');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent && !/Earlier rounds/.test(sent.state), 'same tree, no change in between');
+});
+
 
 
 test('heredoc: the body of a here-document is text, not a command; the command around it still counts', async () => {
