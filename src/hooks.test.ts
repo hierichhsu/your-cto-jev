@@ -1076,6 +1076,51 @@ test('review gate: the prompt question leaves focus areas, P1 definitions and "d
   assert.match(sent.questions.review_prompt.instructions, /A focus area, a definition of P1, or "do not hunt for X" does not count/);
 });
 
+/** Round 1 reviews src/a.ts and src/b.ts and finds a P1; the fix changes src/a.ts; round 2 is dispatched on the fix. Returns what Jev was sent. */
+async function reRound(edit?: (brain: any) => void) {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  writeFileSync(join(root, 'src', 'b.ts'), 'export const b = 2;\n');
+  review(root, 'P1 src/a.ts:1 a is never validated\nP3 naming', 'cto-reviewer', 'Round 1: review src/a.ts and src/b.ts.');
+  if (edit) { const p = join(root, '.cto-brain.json'); const b = JSON.parse(readFileSync(p, 'utf8')); edit(b); writeFileSync(p, JSON.stringify(b)); }
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = Number(2);\n');
+  review(root, 'No findings', 'cto-reviewer', 'Round 2: confirm the P1 at src/a.ts:1 is fixed; read the code changed since round 1 and its callers. Changed paths: src/a.ts, src/b.ts.');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  return sent;
+}
+
+test('MOD-11 review gate: a re-review is judged with the first round prompt; the earlier P1s stay out of the shared state', async () => {
+  const sent = await reRound();
+  assert.ok(sent, 'Jev was asked the prompt question');
+  assert.match(sent.state, /Earlier rounds/);
+  assert.match(sent.state, /Round 1: review src\/a\.ts and src\/b\.ts\./, 'the first round prompt');
+  assert.doesNotMatch(sent.state, /a is never validated/, 'the P1 question reads the same state: a fixed P1 must not look unresolved');
+  assert.match(sent.questions.review_prompt.instructions, /re-review/i);
+  assert.match(sent.questions.review_prompt.instructions, /first round/i);
+});
+
+test('MOD-11 review gate: no Earlier rounds part for a first review, an earlier review from another session, or one before HEAD', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  review(root, 'P3 fine', 'cto-reviewer', 'Review src/a.ts.');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent && !/Earlier rounds/.test(sent.state), 'a first review');
+  const other = await reRound((b) => { b.reviews[0].sessionId = 'T'; });
+  assert.ok(other && !/Earlier rounds/.test(other.state), 'another session');
+  const old = await reRound((b) => { b.reviews[0].at = 0; });
+  assert.ok(old && !/Earlier rounds/.test(old.state), 'before HEAD');
+});
+
 
 
 test('heredoc: the body of a here-document is text, not a command; the command around it still counts', async () => {

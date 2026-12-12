@@ -172,10 +172,21 @@ test('MOD-5: every code review is dispatched as cto-reviewer with no model param
   assert.ok(FLOW_SKILL_TEXT.includes('`subagent_type: "cto-reviewer"` with no model parameter and none of your context'), 'the release review');
 });
 
-test('MOD-5: after fixing P1s the reviewer runs again on the whole change, never on the fix alone', () => {
+test('MOD-5, FLOW-98: after fixing P1s the re-review lists every changed path but reads the fix, the code changed since and its callers', () => {
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
-  assert.ok(work.includes('dispatch again on the whole change, never on the fix alone'));
-  assert.ok(FLOW_SKILL_TEXT.includes('re-reviews the whole current change, never the fix alone'));
+  const reRead = 'confirm each P1 of the previous round is fixed and read the code changed since that round plus the callers of what it changed';
+  assert.ok(work.includes(reRead), 'step 5');
+  assert.ok(FLOW_SKILL_TEXT.split(reRead).length >= 3, 'step 5 and the Review findings rule');
+  assert.ok(work.includes('still lists every changed path'), 'the gate still sees every path in the prompt');
+  assert.ok(!FLOW_SKILL_TEXT.includes('never on the fix alone') && !FLOW_SKILL_TEXT.includes('never the fix alone'), 'the old whole-change wording is gone');
+});
+
+test('FLOW-96: cto red is the acceptance run; only a task without cto red has its acceptance command run by the CTO', () => {
+  const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
+  const step4 = work.slice(work.indexOf('4. Accept by running'), work.indexOf('4a. **Look review'));
+  assert.ok(step4.startsWith('4. Accept by running `cto red <id>`'), step4.slice(0, 80));
+  assert.ok(step4.includes('do not run the same command again before it'));
+  assert.ok(step4.includes('A task with no `cto red` (`no-red`, `stage: prototype`, `"red_first": false`) has its acceptance command run by you'));
 });
 
 test('MOD-5: work all reviews every wave before its commit; no per-wave or end-of-run review wording is left', () => {
@@ -268,11 +279,11 @@ test('after the user merges a release, merged local branches go, the release, in
   assert.ok(after.includes('"Automatically delete head branches"') && after.includes('"turn it on?"'));
 });
 
-test('README rows: cto-jev work reviews the whole change again with cto-reviewer; work all hands over to release and never merges', () => {
+test('README rows: cto-jev work re-reviews the fixes with cto-reviewer; work all hands over to release and never merges', () => {
   const rows = readFileSync(join(import.meta.dirname, '..', 'README.md'), 'utf8').split('\n');
   const work = rows.find((l) => l.startsWith('| `cto-jev work` |')) ?? '';
   const all = rows.find((l) => l.startsWith('| `cto-jev work all` |')) ?? '';
-  assert.ok(work.includes('the whole change reviewed again by `cto-reviewer`'));
+  assert.ok(work.includes('then `cto-reviewer` checks the fixes, the code they changed and its callers'));
   assert.ok(all.includes('then hands over to `cto-jev release`, never merges'));
 });
 
