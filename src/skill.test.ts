@@ -181,12 +181,12 @@ test('MOD-5, FLOW-98: after fixing P1s the re-review lists every changed path bu
   assert.ok(!FLOW_SKILL_TEXT.includes('never on the fix alone') && !FLOW_SKILL_TEXT.includes('never the fix alone'), 'the old whole-change wording is gone');
 });
 
-test('FLOW-96: cto red is the acceptance run; only a task without cto red has its acceptance command run by the CTO', () => {
+test('FLOW-99: the CTO runs the acceptance command in the tree; cto red does not replace it, its copy prunes unrelated tests', () => {
   const work = FLOW_SKILL_TEXT.slice(FLOW_SKILL_TEXT.indexOf('## cto-jev work'), FLOW_SKILL_TEXT.indexOf('### cto-jev work all'));
   const step4 = work.slice(work.indexOf('4. Accept by running'), work.indexOf('4a. **Look review'));
-  assert.ok(step4.startsWith('4. Accept by running `cto red <id>`'), step4.slice(0, 80));
-  assert.ok(step4.includes('do not run the same command again before it'));
-  assert.ok(step4.includes('A task with no `cto red` (`no-red`, `stage: prototype`, `"red_first": false`) has its acceptance command run by you'));
+  assert.ok(step4.startsWith("4. Accept by running the task's acceptance command yourself, in the working tree"), step4.slice(0, 90));
+  assert.ok(step4.includes('`cto red` does not replace this run'));
+  assert.ok(!step4.includes('do not run the same command again before it'), 'FLOW-96 wording is gone');
 });
 
 test('MOD-5: work all reviews every wave before its commit; no per-wave or end-of-run review wording is left', () => {

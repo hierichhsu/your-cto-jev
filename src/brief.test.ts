@@ -215,16 +215,6 @@ test('brief Cleanup wave: two finding-only features get two cleanup lines', () =
   assert.ok(!b.includes('run together'));
 });
 
-test('brief Waiting: the prototype stage holds findings the same way and keeps its Stage line', () => {
-  const b = brief(repo({
-    '.cto.json': '{"stage":"prototype"}',
-    'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 List UI (files: src/a1/)\n- [ ] A-2 (P2) Review finding (wave UI-1): tidy (files: src/a2/)\n',
-  })).join('\n');
-  assert.match(b, /^Stage {9}prototype: get the main path running.*P2\/P3 review findings wait for build/m);
-  assert.match(b, /^Ready · 1$/m);
-  assert.match(b, /^Waiting · findings · 1$/m);
-});
-
 test('brief prototype: a feature with only P2/P3 findings waits for build; none is Ready, no Cleanup wave', () => {
   const b = brief(repo({
     '.cto.json': '{"stage":"prototype"}',
@@ -237,12 +227,15 @@ test('brief prototype: a feature with only P2/P3 findings waits for build; none 
   assert.ok(!b.includes('Cleanup wave'), 'prototype runs no cleanup wave');
 });
 
-test('brief prototype: a normal task beside a P2 finding holds the finding as waiting for build', () => {
+// FLOW-95: the older prototype Waiting test used the same TASKS.md; its Stage and Ready assertions moved here.
+test('brief prototype: a normal task beside a P2 finding holds the finding as waiting for build; the Stage line says so', () => {
   const b = brief(repo({
     '.cto.json': '{"stage":"prototype"}',
     'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 List UI (files: src/a1/)\n- [ ] A-2 (P2) Review finding (wave UI-1): tidy (files: src/a2/)\n',
   })).join('\n');
-  assert.match(b, /^Ready · 1/m, 'only the normal task is Ready');
+  assert.match(b, /^Stage {9}prototype: get the main path running.*P2\/P3 review findings wait for build/m);
+  assert.doesNotMatch(b, /even when listed Ready/, 'FLOW-94: a finding below P1 is never listed Ready in prototype');
+  assert.match(b, /^Ready · 1$/m, 'only the normal task is Ready');
   assert.match(b, /^Waiting · findings · 1$/m);
   assert.match(b, /^  A-2\s+P2 Review finding \(wave UI-1\): tidy\s+waits for build$/m);
   assert.ok(!b.includes('Cleanup wave'));
