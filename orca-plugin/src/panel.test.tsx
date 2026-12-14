@@ -510,7 +510,7 @@ test('the more line opens the full view of its worktree', async () => {
 
 test('the worktrees without cto sit in one Collapsible that starts closed and lists them when opened', async () => {
   const h = harness({
-    worktrees: [wt('A'), wt('B', { branch: 'feat-b' }), wt('C', { branch: 'feat-c' })],
+    worktrees: [wt('A'), wt('B', { branch: 'feat-b' }), wt('C', { branch: 'feat-c', path: 'C:\\repo\\.worktrees\\C' })],
     dashes: { B: dash({ flow: false }), C: dash({ flow: false }) },
   });
   const p = await h.mounted();
@@ -521,6 +521,9 @@ test('the worktrees without cto sit in one Collapsible that starts closed and li
   await p.toggle({ text: /other worktrees without cto/ });
   assert.ok(p.find({ text: /feat-b/ }));
   assert.ok(p.find({ text: /feat-c/ }));
+  // DASH-61: Orca names repeat across projects, so each row ends with the last two folders of its path.
+  assert.ok(p.find({ text: /feat-b · .* · repo\/B$/ }));
+  assert.ok(p.find({ text: /feat-c · .* · \.worktrees\/C$/ }), 'a Windows path splits on backslashes too');
 });
 
 test('the header badge leaves out Assumed: sign-offs, checks and Decide items of every flow worktree', async () => {

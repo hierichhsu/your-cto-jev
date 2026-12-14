@@ -351,7 +351,7 @@ export default function Panel(): OrcaNode {
               {others.map((w) => (
                 <ListItem
                   title={w.name}
-                  description={`${w.branch ?? ''} · ${tr2(w.state, t)}`}
+                  description={`${w.branch ?? ''} · ${tr2(w.state, t)} · ${w.path.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}`}
                   current={sel === w.id}
                   onPress={() => set(selected, w.id)}
                 />

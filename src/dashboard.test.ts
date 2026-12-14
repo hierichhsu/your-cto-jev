@@ -532,6 +532,17 @@ test('the Orca plugin ships with cto and carries the same version', () => {
   assert.deepEqual(shipped.filter((p) => p.startsWith('orca-plugin/src/') && /\.(test|spec)\./.test(p)), [], 'no plugin test file');
 });
 
+test('DASH-60: the plugin manifest lists every Orca event the sidebar, the full view and the worker subscribe to', () => {
+  // Orca filters view events by contributes.events too (DASH-59), so a listener without a manifest entry never fires.
+  const dir = join(import.meta.dirname, '..', 'orca-plugin');
+  const manifest = JSON.parse(readFileSync(join(dir, 'orca-plugin.json'), 'utf8')) as { contributes: { events: { on: string }[] } };
+  const listed = new Set(manifest.contributes.events.map((e) => e.on));
+  const used = new Set(['panel.tsx', 'editor.tsx', 'worker.ts'].flatMap((f) =>
+    [...readFileSync(join(dir, 'src', f), 'utf8').matchAll(/\bon\(\s*['"]([a-z]+\.[a-z.]+)['"]/g)].map((m) => m[1])));
+  assert.ok(used.has('workspace.created'), 'the scan finds the listeners');
+  assert.deepEqual([...used].filter((e) => !listed.has(e)), []);
+});
+
 test('INDEX.md opens in the cto view by default', () => {
   const manifest = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'orca-plugin', 'orca-plugin.json'), 'utf8')) as
     { contributes: { customEditors: { filenames: string[]; priority?: string }[] } };
