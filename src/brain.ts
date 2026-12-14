@@ -93,7 +93,11 @@ export interface Brain {
   turn_warnings?: number[];
 }
 
-export interface Review { at: number; sessionId?: string; diffHash: string; text: string; prompt?: string }
+/**
+ * `firstPrompt`: for a re-review, the prompt of the first round, taken when it was recorded (before any commit of the wave);
+ * '' when it has none. Missing only on reviews an older cto recorded.
+ */
+export interface Review { at: number; sessionId?: string; diffHash: string; text: string; prompt?: string; firstPrompt?: string }
 
 /** Sign-off writes approved for the user, so an agent editing .cto.json may raise this bar but never lower it. */
 export const SIGNOFF_FLOOR = 0.8;

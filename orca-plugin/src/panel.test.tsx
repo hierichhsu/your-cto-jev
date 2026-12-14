@@ -171,6 +171,18 @@ test('a pending line the inbox already holds is not waiting; its status shows in
   assert.ok(p.find({ text: 'Sent to claude' }));
 });
 
+test('two lines with the same text keep their own sent mark', async () => {
+  // Two identical lines at 12 and 20; the inbox holds the answer to line 20 only, so line 12 still waits.
+  const h = harness({
+    dashes: { A: withPending({ assumed: [assumed, { ...assumed, line: 20 }] }) },
+    inbox: [inboxItem({ line: 20 })],
+    worktrees: [wt('A')],
+  });
+  const p = await h.mounted();
+  await p.settled();
+  assert.equal(p.findAll({ text: 'Comment' }).length, 1, 'line 12 still waits');
+});
+
 test('a handled reply opens the file it was written to', async () => {
   const h = harness({
     inbox: [inboxItem({ handled: { where: 'a.md:3', at: '2026-12-10T00:00:00.000Z' } })],
@@ -498,7 +510,7 @@ test('the more line opens the full view of its worktree', async () => {
 
 test('the worktrees without cto sit in one Collapsible that starts closed and lists them when opened', async () => {
   const h = harness({
-    worktrees: [wt('A'), wt('B', { branch: 'feat-b' }), wt('C', { branch: 'feat-c' })],
+    worktrees: [wt('A'), wt('B', { branch: 'feat-b' }), wt('C', { branch: 'feat-c', path: 'C:\\repo\\.worktrees\\C' })],
     dashes: { B: dash({ flow: false }), C: dash({ flow: false }) },
   });
   const p = await h.mounted();
@@ -509,6 +521,9 @@ test('the worktrees without cto sit in one Collapsible that starts closed and li
   await p.toggle({ text: /other worktrees without cto/ });
   assert.ok(p.find({ text: /feat-b/ }));
   assert.ok(p.find({ text: /feat-c/ }));
+  // DASH-61: Orca names repeat across projects, so each row ends with the last two folders of its path.
+  assert.ok(p.find({ text: /feat-b · .* · repo\/B$/ }));
+  assert.ok(p.find({ text: /feat-c · .* · \.worktrees\/C$/ }), 'a Windows path splits on backslashes too');
 });
 
 test('the header badge leaves out Assumed: sign-offs, checks and Decide items of every flow worktree', async () => {

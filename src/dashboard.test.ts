@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -18,13 +18,15 @@ process.env.CTO_LANG = 'en';
 const git = (root: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8' });
 
+// one `git init` for the file; each repo copies it, since a git spawn costs ~85 ms on Windows and a copy costs ~20 ms
+const gitTemplate = (() => { const d = mkdtempSync(join(tmpdir(), 'cto-dash-tpl-')); git(d, 'init', '-q'); return d; })();
 const repo = (files: Record<string, string>) => {
   const root = mkdtempSync(join(tmpdir(), 'cto-dash-'));
+  cpSync(gitTemplate, root, { recursive: true });
   for (const [f, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     writeFileSync(join(root, f), body);
   }
-  git(root, 'init', '-q');
   git(root, 'add', '.');
   git(root, 'commit', '-qm', 'init');
   return root;
@@ -62,9 +64,10 @@ const REVIEW = [
   '',
 ].join('\n');
 
-/** One repo with every kind of content the dashboard reads. Shots are added by withShots. */
+/** One repo with every kind of content the dashboard reads. Shots are added by withShots. Built once; each call copies it. */
+let richTemplate: string | undefined;
 function richRepo() {
-  return repo({
+  richTemplate ??= repo({
     'docs/cto_jev/PRODUCT.md': PRODUCT,
     'docs/cto_jev/ARCHITECTURE.md': ARCHITECTURE,
     'docs/cto_jev/UX.md': UX,
@@ -85,6 +88,9 @@ function richRepo() {
     'src/orders/List.tsx': "import { Button } from '../ui/Button';\nexport const List = Button;\n",
     '.cto-brain.json': JSON.stringify({ dashboard_done: [{ id: 'c1a2b3c4d', where: 'docs/cto_jev/features/orders/SPEC.md:14', at: '2026-12-09T00:00:00.000Z' }] }),
   });
+  const root = mkdtempSync(join(tmpdir(), 'cto-dash-'));
+  cpSync(richTemplate, root, { recursive: true });
+  return root;
 }
 
 /** Shots for ORD-1 (used by Button), USR-1 (feature users neither uses nor plans Button) and ZZ-1 (no feature), under the repo's shots dir. */
@@ -240,6 +246,23 @@ test('pending.leftForUser: last dated section only, P-lines, both heading forms'
   assert.equal(left[0].file, 'docs/cto_jev/features/orders/REVIEW.md');
   const other = repo({ 'docs/cto_jev/features/x/REVIEW.md': '## 2026-12-05\n- Round 1: P1 0\n- Left for the user:\n- P3 a\n\n- P2 b\n' });
   assert.deepEqual(dashboardData(other).pending!.leftForUser.map((x) => x.text), ['- P3 a', '- P2 b']);
+});
+
+test('DASH-56 pending.leftForUser: an item that points to a task of its feature is not listed; an unknown id still is', () => {
+  const root = repo({
+    'docs/cto_jev/features/x/TASKS.md': '- [ ] X-7 fix a (files: src/a/)\n',
+    'docs/cto_jev/features/x/REVIEW.md': '## 2026-12-05\n- Round 1: P1 0\n- Left for the user:\n  - P3 a → X-7 (user: fix).\n  - P3 b → X-99 (typo).\n  - P3 c\n',
+  });
+  assert.deepEqual(dashboardData(root).pending!.leftForUser.map((x) => x.text.trim()), ['- P3 b → X-99 (typo).', '- P3 c']);
+});
+
+test('DASH-57 pending.leftForUser: an item that points to another feature task is still listed', () => {
+  const root = repo({
+    'docs/cto_jev/features/x/TASKS.md': '- [ ] X-7 fix a (files: src/a/)\n',
+    'docs/cto_jev/features/x/REVIEW.md': '## 2026-12-05\n- Round 1: P1 0\n- Left for the user:\n  - P3 d → Y-3 (other feature).\n',
+    'docs/cto_jev/features/y/TASKS.md': '- [ ] Y-3 fix d (files: src/d/)\n',
+  });
+  assert.deepEqual(dashboardData(root).pending!.leftForUser.map((x) => x.text.trim()), ['- P3 d → Y-3 (other feature).']);
 });
 
 test('pending.manual: text split at the last " @ "; bare manual has where null; checked tasks not listed', () => {
@@ -507,6 +530,17 @@ test('the Orca plugin ships with cto and carries the same version', () => {
   assert.ok(shipped.some((p) => p.startsWith('orca-plugin/src/')), 'the plugin source ships');
   assert.deepEqual(shipped.filter((p) => p.startsWith('orca-plugin/') && p !== 'orca-plugin/orca-plugin.json' && !p.startsWith('orca-plugin/src/')), [], 'no other plugin file (.orca/, node_modules)');
   assert.deepEqual(shipped.filter((p) => p.startsWith('orca-plugin/src/') && /\.(test|spec)\./.test(p)), [], 'no plugin test file');
+});
+
+test('DASH-60: the plugin manifest lists every Orca event the sidebar, the full view and the worker subscribe to', () => {
+  // Orca filters view events by contributes.events too (DASH-59), so a listener without a manifest entry never fires.
+  const dir = join(import.meta.dirname, '..', 'orca-plugin');
+  const manifest = JSON.parse(readFileSync(join(dir, 'orca-plugin.json'), 'utf8')) as { contributes: { events: { on: string }[] } };
+  const listed = new Set(manifest.contributes.events.map((e) => e.on));
+  const used = new Set(['panel.tsx', 'editor.tsx', 'worker.ts'].flatMap((f) =>
+    [...readFileSync(join(dir, 'src', f), 'utf8').matchAll(/\bon\(\s*['"]([a-z]+\.[a-z.]+)['"]/g)].map((m) => m[1])));
+  assert.ok(used.has('workspace.created'), 'the scan finds the listeners');
+  assert.deepEqual([...used].filter((e) => !listed.has(e)), []);
 });
 
 test('INDEX.md opens in the cto view by default', () => {

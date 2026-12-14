@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -30,10 +30,20 @@ function git(root: string, args: string[], at?: string): string {
   return execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
+// git init runs once; each repo copies it, since a git spawn costs ~85 ms on Windows and a copy ~20 ms
+const initTemplate = (() => { const d = tmp(); git(d, ['init', '-q']); return d; })();
+
+/** A plain folder with the files, for tests whose function under test reads files and no git. */
+function dirWith(files: Record<string, string>): string {
+  const root = tmp();
+  for (const [f, text] of Object.entries(files)) put(root, f, text);
+  return root;
+}
+
 /** A repo whose commits carry the given dates and tags; each commit may also write files. */
 function repo(commits: { at: string; tag?: string; files?: Record<string, string> }[]): string {
   const root = tmp();
-  git(root, ['init', '-q']);
+  cpSync(initTemplate, root, { recursive: true });
   for (const c of commits) {
     for (const [f, text] of Object.entries(c.files ?? {})) put(root, f, text);
     git(root, ['add', '-A']);
@@ -44,7 +54,7 @@ function repo(commits: { at: string; tag?: string; files?: Record<string, string
 }
 
 test('readReviews: the SPEC example counts; a dated heading with no count line, an undated one, and `Look round` or lowercase lines are not reviews', () => {
-  const root = repo([{ at: '2026-12-08T12:00:00 +0000', files: { [RV]: '# f\n\n## 2026-12-09 · wave X\n- Round 1: P1 1, P2 2, P3 0\n- Round 2: P1 0, P2 0, P3 1\n- Look round 1: P1 2, other 3\n- round 1: P1 2\n\n## 2026-12-01 docs\nLeft for the user:\n- P3 x\n\n## wave Y\n- Round 1: P1 9, P2 9, P3 9\n' } }]);
+  const root = dirWith({ [RV]: '# f\n\n## 2026-12-09 · wave X\n- Round 1: P1 1, P2 2, P3 0\n- Round 2: P1 0, P2 0, P3 1\n- Look round 1: P1 2, other 3\n- round 1: P1 2\n\n## 2026-12-01 docs\nLeft for the user:\n- P3 x\n\n## wave Y\n- Round 1: P1 9, P2 9, P3 9\n' });
   assert.deepEqual(readReviews(root), [{ date: '2026-12-09', rounds: 2, p1: 1, p23: 3, left: 0 }]);
 });
 
@@ -56,20 +66,20 @@ test('count lines: the real old and new formats, one heading each', () => {
     '- 第 1 輪 P1: 9、P2: 約 15；第 2 輪 P1: 4、P2: 11', // two rounds on one line, 約 before a number
     '- 第 3 輪：P1，未修', // a label with no number is 0
   ];
-  const root = repo([{ at: '2026-12-08T12:00:00 +0000', files: { [RV]: sections.map((l, i) => entry(`2026-12-10 · ${'abcde'[i]}`, l)).join('') } }]);
+  const root = dirWith({ [RV]: sections.map((l, i) => entry(`2026-12-10 · ${'abcde'[i]}`, l)).join('') });
   assert.deepEqual(readReviews(root)!.map((r) => [r.rounds, r.p1, r.p23]), [[1, 2, 0], [1, 1, 11], [1, 0, 6], [2, 13, 26], [1, 0, 0]]);
 });
 
 test('Left for the user: `- P1/P2/P3` items after the label until a column-0 line that is not a bullet; blank lines do not end it', () => {
-  const root = repo([{ at: '2026-12-08T12:00:00 +0000', files: { [RV]: entry('2026-12-10 · left', '- Round 1: P1 0, P2 0, P3 0', 'Left for the user (prototype):', '  - P3 a', '  - P3 b', '  - note, not an item', 'Done in prototype.', '- P2 after a plain line') + entry('2026-12-10 · left2', '- Round 1: P1 0, P2 0, P3 0', '- Left for the user:', '', '  - P2 y', '  - P1 x') } }]);
+  const root = dirWith({ [RV]: entry('2026-12-10 · left', '- Round 1: P1 0, P2 0, P3 0', 'Left for the user (prototype):', '  - P3 a', '  - P3 b', '  - note, not an item', 'Done in prototype.', '- P2 after a plain line') + entry('2026-12-10 · left2', '- Round 1: P1 0, P2 0, P3 0', '- Left for the user:', '', '  - P2 y', '  - P1 x') });
   assert.deepEqual(readReviews(root)!.map((r) => r.left), [2, 2]);
 });
 
 test('the same heading in two features is one review: rounds take the most, the other counts add up', () => {
-  const root = repo([{ at: '2026-12-08T12:00:00 +0000', files: {
+  const root = dirWith({
     'docs/cto_jev/features/a/REVIEW.md': entry('2026-12-04 release（PR x）', '- Round 1: P1 0, P2 1, P3 0') + entry('2026-12-05 · y', '- Round 1: P1 0, P2 0, P3 0', '- Round 2: P1 0, P2 0, P3 0'),
     'docs/cto_jev/features/b/REVIEW.md': entry('2026-12-04 release（PR x）', '- Round 1: P1 0, P2 1, P3 0') + entry('2026-12-05 · y', '- Round 1: P1 1, P2 0, P3 0'),
-  } }]);
+  });
   assert.deepEqual(readReviews(root), [
     { date: '2026-12-04', rounds: 1, p1: 0, p23: 2, left: 0 },
     { date: '2026-12-05', rounds: 2, p1: 1, p23: 0, left: 0 },

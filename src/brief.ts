@@ -323,7 +323,7 @@ export function brief(root: string, now = Date.now(), lang: Lang = 'en'): string
   const test = cfg.test_command.trim() || detectTestCommand(root);
   L.push(`Verify with   ${test || '(unknown: set test_command in .cto.json)'}${test && !cfg.test_command.trim() ? '   (detected; pin it as test_command in .cto.json)' : ''}`);
 
-  if (cfg.stage === 'prototype') L.push('Stage         prototype: get the main path running for the user; tests stay light; P2/P3 review findings wait for build, even when listed Ready (see Stage in the cto-jev skill)');
+  if (cfg.stage === 'prototype') L.push('Stage         prototype: get the main path running for the user; tests stay light; P2/P3 review findings wait for build (see Stage in the cto-jev skill)');
   L.push(...testsLines(root, cfg.stage === 'prototype', cfg.test_plan, lang));
   L.push(...flowLines(root, lang, cfg.stage === 'prototype'));
   const flow = flowLine(root, brain, now);

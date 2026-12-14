@@ -178,6 +178,23 @@ function gateRepo(cfg: object = {}, settings = '.claude/settings.local.json', ba
   cpSync(template, root, { recursive: true, preserveTimestamps: true }); // timestamps kept, so the copied index still matches the files
   return root;
 }
+// The same committed setup as gateRepo, but src/ is not tracked: for tests about an untracked or new src/.
+let noSrcTemplate: string | undefined;
+function noSrcRepo() {
+  if (!noSrcTemplate) {
+    const root = flowRepo();
+    writeFileSync(join(root, '.cto.json'), '{}');
+    writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
+    wire(root, '.claude/settings.local.json');
+    git(root, 'init', '-q', '-b', 'main');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'base');
+    noSrcTemplate = root;
+  }
+  const root = mkdtempSync(join(tmpdir(), 'cto-'));
+  cpSync(noSrcTemplate, root, { recursive: true, preserveTimestamps: true });
+  return root;
+}
 /** Runs fn with Date.now moving 1 s per read: the brain lock's 2 s wait ends after a few reads, without sleeping. */
 function withLockClock<T>(fn: () => T): T {
   const real = Date.now;
@@ -1052,7 +1069,9 @@ test('review gate: a prompt that leaves changed paths out blocks with the re-dis
   byKey({ review_unresolved: 0.1, review_prompt: 0.95 });
   const narrow = await commit(root);
   assert.equal(narrow.code, 1);
-  assert.match(narrow.stderr.join('\n'), /covering the whole change/);
+  // MOD-15: the reason asks for every changed path, not a whole re-read, so a narrow re-review is not pushed back to one.
+  assert.match(narrow.stderr.join('\n'), /lists every changed path/);
+  assert.doesNotMatch(narrow.stderr.join('\n'), /covering the whole change/);
   assert.doesNotMatch(narrow.stderr.join('\n'), /P1 findings/);
 
   review(root, 'P1 src/b.ts: missing guard', 'cto-reviewer', 'Review src/a.ts and src/b.ts for P1 bugs.');
@@ -1060,7 +1079,7 @@ test('review gate: a prompt that leaves changed paths out blocks with the re-dis
   const p1 = await commit(root);
   assert.equal(p1.code, 1);
   assert.match(p1.stderr.join('\n'), /P1 findings that are not handled/);
-  assert.doesNotMatch(p1.stderr.join('\n'), /covering the whole change/);
+  assert.doesNotMatch(p1.stderr.join('\n'), /leaves changed paths out/);
 });
 
 test('review gate: the prompt question leaves focus areas, P1 definitions and "do not hunt for X" out of its reason', async () => {
@@ -1074,6 +1093,109 @@ test('review gate: the prompt question leaves focus areas, P1 definitions and "d
   globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
   await commit(root);
   assert.match(sent.questions.review_prompt.instructions, /A focus area, a definition of P1, or "do not hunt for X" does not count/);
+});
+
+/** Round 1 reviews src/a.ts and src/b.ts and finds a P1; the fix changes src/a.ts; round 2 is dispatched on the fix. Returns what Jev was sent. */
+async function reRound(edit?: (brain: any) => void) {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  writeFileSync(join(root, 'src', 'b.ts'), 'export const b = 2;\n');
+  review(root, 'P1 src/a.ts:1 a is never validated\nP3 naming', 'cto-reviewer', 'Round 1: review src/a.ts and src/b.ts.');
+  if (edit) { const p = join(root, '.cto-brain.json'); const b = JSON.parse(readFileSync(p, 'utf8')); edit(b); writeFileSync(p, JSON.stringify(b)); }
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = Number(2);\n');
+  review(root, 'No findings', 'cto-reviewer', 'Round 2: confirm the P1 at src/a.ts:1 is fixed; read the code changed since round 1 and its callers. Changed paths: src/a.ts, src/b.ts.');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  return sent;
+}
+
+test('MOD-11 review gate: a re-review is judged with the first round prompt; the earlier P1s stay out of the shared state', async () => {
+  const sent = await reRound();
+  assert.ok(sent, 'Jev was asked the prompt question');
+  assert.match(sent.state, /Earlier rounds/);
+  assert.match(sent.state, /Round 1: review src\/a\.ts and src\/b\.ts\./, 'the first round prompt');
+  assert.doesNotMatch(sent.state, /a is never validated/, 'the P1 question reads the same state: a fixed P1 must not look unresolved');
+  assert.match(sent.questions.review_prompt.instructions, /re-review/i);
+  assert.match(sent.questions.review_prompt.instructions, /first round/i);
+});
+
+test('MOD-11 review gate: no Earlier rounds part for a first review, an earlier review from another session, or one before HEAD', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  review(root, 'P3 fine', 'cto-reviewer', 'Review src/a.ts.');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent && !/Earlier rounds/.test(sent.state), 'a first review');
+  const other = await reRound((b) => { b.reviews[0].sessionId = 'T'; });
+  assert.ok(other && !/Earlier rounds/.test(other.state), 'another session');
+  const old = await reRound((b) => { b.reviews[0].at = 0; });
+  assert.ok(old && !/Earlier rounds/.test(old.state), 'before HEAD');
+});
+
+test('MOD-12 review gate: the second of split commits of a re-reviewed tree still gets Earlier rounds', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  writeFileSync(join(root, 'src', 'b.ts'), 'export const b = 2;\n');
+  review(root, 'P1 src/a.ts:1 a is never validated', 'cto-reviewer', 'Round 1: review src/a.ts and src/b.ts.');
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = Number(2);\n');
+  review(root, 'No findings', 'cto-reviewer', 'Round 2: confirm the P1 at src/a.ts:1 is fixed; read the code changed since round 1 and its callers.');
+  // Both rounds ten seconds back, so the first partial commit is newer than them, as in a real wave.
+  const p = join(root, '.cto-brain.json'); const b = JSON.parse(readFileSync(p, 'utf8'));
+  for (const r of b.reviews) r.at -= 10_000;
+  writeFileSync(p, JSON.stringify(b));
+  git(root, 'add', 'src/b.ts');
+  git(root, 'commit', '-qm', 'part one');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent, 'Jev was asked the prompt question');
+  assert.match(sent.state, /Earlier rounds/);
+  assert.match(sent.state, /Round 1: review src\/a\.ts and src\/b\.ts\./);
+});
+
+test('MOD-14 review gate: a re-review recorded before firstPrompt existed still gets Earlier rounds from the reviews before it', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  review(root, 'P1 src/a.ts:1 a is never validated', 'cto-reviewer', 'Round 1: review src/a.ts.');
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = Number(2);\n');
+  review(root, 'No findings', 'cto-reviewer', 'Round 2: confirm the P1 at src/a.ts:1 is fixed.');
+  // As an older cto recorded it: no firstPrompt field.
+  const p = join(root, '.cto-brain.json'); const b = JSON.parse(readFileSync(p, 'utf8'));
+  for (const r of b.reviews) delete r.firstPrompt;
+  writeFileSync(p, JSON.stringify(b));
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent, 'Jev was asked the prompt question');
+  assert.match(sent.state, /Earlier rounds[\s\S]*Round 1: review src\/a\.ts\./);
+});
+
+test('MOD-13 review gate: an earlier review of the same tree is not an earlier round', async () => {
+  jevGate(0.1);
+  const root = gateRepo();
+  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 2;\n');
+  review(root, 'P3 naming', 'cto-reviewer', 'First look: review src/a.ts.');
+  review(root, 'No findings', 'cto-reviewer', 'Second look: review src/a.ts.');
+  git(root, 'add', '.');
+  let sent: any;
+  const jevFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: string, init: any) => { const body = JSON.parse(init.body); if (body.questions.review_prompt) sent = body; return jevFetch(u, init); }) as any;
+  await commit(root);
+  assert.ok(sent && !/Earlier rounds/.test(sent.state), 'same tree, no change in between');
 });
 
 
@@ -1294,19 +1416,25 @@ test('guards: git config core.hooksPath with no value is a read; with a value it
 // ---------- round 11 ----------
 
 /** gateRepo one folder down: the git top is the parent, and .cto.json, the flow and src/ sit in app/. */
+let subTemplate: string | undefined; // the git top, with app/ inside it
 function subGateRepo() {
-  const root = join(mkdtempSync(join(tmpdir(), 'cto-top-')), 'app');
-  renameSync(flowRepo(), root);
-  mkdirSync(join(root, 'src'));
-  writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
-  writeFileSync(join(root, '.cto.json'), '{}');
-  writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
-  wire(root, '.claude/settings.local.json');
-  const top = join(root, '..');
-  git(top, 'init', '-q', '-b', 'main');
-  git(top, 'add', '.');
-  git(top, 'commit', '-qm', 'base');
-  return root;
+  if (!subTemplate) {
+    const top = mkdtempSync(join(tmpdir(), 'cto-top-'));
+    const root = join(top, 'app');
+    renameSync(flowRepo(), root);
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;\n');
+    writeFileSync(join(root, '.cto.json'), '{}');
+    writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
+    wire(root, '.claude/settings.local.json');
+    git(top, 'init', '-q', '-b', 'main');
+    git(top, 'add', '.');
+    git(top, 'commit', '-qm', 'base');
+    subTemplate = top;
+  }
+  const top = mkdtempSync(join(tmpdir(), 'cto-top-'));
+  cpSync(subTemplate, top, { recursive: true, preserveTimestamps: true });
+  return join(top, 'app');
 }
 
 test('review gate: a .cto.json below the git top gates its own src/ (staged and unstaged), a review of the same tree passes', async () => {
@@ -1425,13 +1553,7 @@ test('review gate: a src/ folder git does not track leaves the code rule alone: 
 
 test('review gate: an untracked file in src/ does not turn the src/ rule on: a lib/ change stays gated', async () => {
   jevGate(0.1);
-  const root = flowRepo();
-  writeFileSync(join(root, '.cto.json'), '{}');
-  writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
-  wire(root, '.claude/settings.local.json');
-  git(root, 'init', '-q', '-b', 'main');
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'base');
+  const root = noSrcRepo();
   mkdirSync(join(root, 'src'));
   writeFileSync(join(root, 'src', 'x.ts'), 'export const x = 1;\n');
   mkdirSync(join(root, 'lib'));
@@ -1568,13 +1690,7 @@ test('review gate: a linked worktree with no Claude wiring of its own is gated b
 
 test('review gate: a review taken before git add of a new src/ still matches after git add -A (untracked src/ counts already)', async () => {
   jevGate(0.1);
-  const root = flowRepo();
-  writeFileSync(join(root, '.cto.json'), '{}');
-  writeFileSync(join(root, '.gitignore'), '.cto-brain.json\n');
-  wire(root, '.claude/settings.local.json');
-  git(root, 'init', '-q', '-b', 'main');
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'base');
+  const root = noSrcRepo();
   mkdirSync(join(root, 'src'));
   writeFileSync(join(root, 'src', 'new.ts'), 'export const n = 1;\n');
   writeFileSync(join(root, 'util.ts'), 'export const u = 1;\n');

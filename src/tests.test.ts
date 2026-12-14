@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -15,10 +15,19 @@ process.env.OPENROUTER_API_KEY = 'k';
 const ctx = () => ({ brain: loadBrain(mkdtempSync(join(tmpdir(), 'cto-brain-'))), lang: 'en' as const, timeoutMs: 1000, notices: new Set<string>() });
 const noul = (v: number) => ({ type: 'noul', noul: v });
 
+// git init runs once per template; each repo copies it, since a git spawn costs ~85 ms on Windows and a copy ~20 ms
+const initTemplate = (() => { const d = mkdtempSync(join(tmpdir(), 'cto-tests-tpl-')); execFileSync('git', ['init', '-q'], { cwd: d }); return d; })();
+const mainTemplate = (() => {
+  const d = mkdtempSync(join(tmpdir(), 'cto-tests-main-'));
+  execFileSync('git', ['init', '-q'], { cwd: d });
+  execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], { cwd: d });
+  return d;
+})();
+
 function repo(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'cto-tests-'));
+  cpSync(initTemplate, root, { recursive: true });
   for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), text); }
-  execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['add', '-A'], { cwd: root });
   return root;
 }
@@ -182,8 +191,7 @@ function writeFiles(root: string, files: Record<string, string>) {
 /** One commit of `files` on main, in a repo whose HEAD is main; `commit` adds more on the current branch. */
 function gitRepo(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'cto-rerun-'));
-  git(root, 'init', '-q');
-  git(root, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  cpSync(mainTemplate, root, { recursive: true });
   commit(root, files, 'base');
   return root;
 }
@@ -371,8 +379,7 @@ const commitOn = (root: string, day: string, files: Record<string, string>, msg:
 /** Tag v1.0.0 on 2026-12-08, a non-version tag after it (the lookup must skip it), and `reviews` as the chart feature's REVIEW.md. */
 function flowRepo(reviews: string): string {
   const root = mkdtempSync(join(tmpdir(), 'cto-flow-'));
-  git(root, 'init', '-q');
-  git(root, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  cpSync(mainTemplate, root, { recursive: true });
   commitOn(root, '2026-12-08', { 'src/a.ts': 'v1' }, 'release');
   git(root, 'tag', 'v1.0.0');
   commitOn(root, '2026-12-20', { 'src/a.ts': 'v2' }, 'later');

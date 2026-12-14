@@ -60,21 +60,34 @@ function dropTree(dir: string): void {
 }
 after(() => dropTree(TMP));
 
-/** A repo at the base commit: the task (files: src/a.mjs, src/a.test.mjs), its code and tests, one unrelated test. */
+/** The base files of a repo: the task (files: src/a.mjs, src/a.test.mjs), its code and tests, one unrelated test. */
+const baseFiles = (accept: string): Record<string, string> => ({
+  '.gitignore': 'node_modules/\n.cto-brain.json*\n',
+  [TASK_FILE]: tasksMd('src/a.mjs, src/a.test.mjs', accept),
+  'src/a.mjs': BASE_CODE,
+  'src/a.test.mjs': ADD_TEST,
+  'src/other.test.mjs': PASS_TEST,
+});
+
+// A git init and commit cost ~300 ms on Windows: the default base is committed once, and each repo copies it.
+let template: string | undefined;
+/** A repo at the base commit, with `extra` files and the task's acceptance command. */
 function repo(extra: Record<string, string> = {}, accept = ACCEPT): string {
+  if (!template) {
+    template = mkdtempSync(join(TMP, 'template-'));
+    for (const [f, body] of Object.entries(baseFiles(ACCEPT))) write(template, f, body);
+    git(template, 'init', '-q');
+    git(template, 'add', '-A');
+    git(template, 'commit', '-qm', 'init');
+  }
   const root = mkdtempSync(join(TMP, 'repo-'));
-  const files: Record<string, string> = {
-    '.gitignore': 'node_modules/\n.cto-brain.json*\n',
-    [TASK_FILE]: tasksMd('src/a.mjs, src/a.test.mjs', accept),
-    'src/a.mjs': BASE_CODE,
-    'src/a.test.mjs': ADD_TEST,
-    'src/other.test.mjs': PASS_TEST,
-    ...extra,
-  };
-  for (const [f, body] of Object.entries(files)) write(root, f, body);
-  git(root, 'init', '-q');
+  cpSync(template, root, { recursive: true, preserveTimestamps: true });
+  const base = baseFiles(ACCEPT);
+  const changed = Object.entries({ ...baseFiles(accept), ...extra }).filter(([f, body]) => base[f] !== body);
+  if (!changed.length) return root;
+  for (const [f, body] of changed) write(root, f, body);
   git(root, 'add', '-A');
-  git(root, 'commit', '-qm', 'init');
+  git(root, 'commit', '-q', '--amend', '-m', 'init');
   return root;
 }
 
@@ -355,7 +368,7 @@ test('cto red: the time the copies take counts toward the budget, so a slow chec
 test('cto red --keep: a timeout does not say the copy was deleted, because it is kept', async () => {
   const root = repo({}, 'node -e "setInterval(() => {}, 1000)"');
   prove(root);
-  const r = await red(root, 'P-1', { ...RUN, budgetMs: 1500, keep: true });
+  const r = await red(root, 'P-1', { ...RUN, budgetMs: 750, keep: true });
   try {
     assert.equal(r.code, 1);
     assert.match(r.lines.join('\n'), /red_timeout/);
@@ -465,17 +478,29 @@ test('cto red --base=<sha> is read like --base <sha>', () => {
 });
 
 test('cto red: a brain save from a hook that read the brain during the run keeps the red record', async () => {
-  // The control run sleeps first, so the other hook's read happens before the record is written.
-  const root = repo({}, 'node -e "setTimeout(() => {}, 700)" && node --test src/a.test.mjs');
+  // The control run holds until the test has read the brain, so the other hook's read happens before the record is written.
+  const mark = join(TMP, 'brain-mark');
+  const go = join(TMP, 'brain-go');
+  process.env.BRAIN_MARK = mark;
+  process.env.BRAIN_GO = go;
+  const root = repo({}, "node -e \"require('fs').writeFileSync(process.env.BRAIN_MARK, ''); const w = () => { if (!require('fs').existsSync(process.env.BRAIN_GO)) setTimeout(w, 10) }; w()\" && node --test src/a.test.mjs");
   prove(root);
   const running = red(root, 'P-1', RUN);
-  await sleep(300);
-  const snapshot = loadBrain(root);
-  assert.equal(snapshot.red, undefined, 'the other hook read the brain before the proof was written');
-  const r = await running;
-  assert.equal(r.code, 0, r.lines.join('\n'));
-  saveKeeping(root, snapshot);
-  assert.ok(loadBrain(root).red?.['proof:P-1'], 'the red record survives the later save');
+  try {
+    for (let i = 0; i < 500 && !existsSync(mark); i++) await sleep(10);
+    assert.ok(existsSync(mark), 'the control run reached the handshake');
+    const snapshot = loadBrain(root);
+    assert.equal(snapshot.red, undefined, 'the other hook read the brain before the proof was written');
+    writeFileSync(go, '');
+    const r = await running;
+    assert.equal(r.code, 0, r.lines.join('\n'));
+    saveKeeping(root, snapshot);
+    assert.ok(loadBrain(root).red?.['proof:P-1'], 'the red record survives the later save');
+  } finally {
+    writeFileSync(go, '');
+    delete process.env.BRAIN_MARK;
+    delete process.env.BRAIN_GO;
+  }
 });
 
 test('cto red --base: a change and its tick committed after the base commit is proven with --base', async () => {

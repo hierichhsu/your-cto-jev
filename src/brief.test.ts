@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
@@ -13,14 +13,20 @@ process.env.GIT_CONFIG_GLOBAL = join(mkdtempSync(join(tmpdir(), 'cto-gitconfig-'
 writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 
+// one `git init` for the file; each repo copies it, since a git spawn costs ~85 ms on Windows and a copy costs ~20 ms
+const gitTemplate = (() => {
+  const d = mkdtempSync(join(tmpdir(), 'cto-brief-tpl-'));
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'init', '-q'], { cwd: d });
+  return d;
+})();
 const repo = (files: Record<string, string>) => {
   const root = mkdtempSync(join(tmpdir(), 'cto-brief-'));
+  cpSync(gitTemplate, root, { recursive: true });
   for (const [f, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     writeFileSync(join(root, f), body);
   }
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: root });
-  git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'init');
   return root;
@@ -215,16 +221,6 @@ test('brief Cleanup wave: two finding-only features get two cleanup lines', () =
   assert.ok(!b.includes('run together'));
 });
 
-test('brief Waiting: the prototype stage holds findings the same way and keeps its Stage line', () => {
-  const b = brief(repo({
-    '.cto.json': '{"stage":"prototype"}',
-    'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 List UI (files: src/a1/)\n- [ ] A-2 (P2) Review finding (wave UI-1): tidy (files: src/a2/)\n',
-  })).join('\n');
-  assert.match(b, /^Stage {9}prototype: get the main path running.*P2\/P3 review findings wait for build/m);
-  assert.match(b, /^Ready · 1$/m);
-  assert.match(b, /^Waiting · findings · 1$/m);
-});
-
 test('brief prototype: a feature with only P2/P3 findings waits for build; none is Ready, no Cleanup wave', () => {
   const b = brief(repo({
     '.cto.json': '{"stage":"prototype"}',
@@ -237,12 +233,15 @@ test('brief prototype: a feature with only P2/P3 findings waits for build; none 
   assert.ok(!b.includes('Cleanup wave'), 'prototype runs no cleanup wave');
 });
 
-test('brief prototype: a normal task beside a P2 finding holds the finding as waiting for build', () => {
+// FLOW-95: the older prototype Waiting test used the same TASKS.md; its Stage and Ready assertions moved here.
+test('brief prototype: a normal task beside a P2 finding holds the finding as waiting for build; the Stage line says so', () => {
   const b = brief(repo({
     '.cto.json': '{"stage":"prototype"}',
     'docs/cto_jev/features/a/TASKS.md': '- [ ] A-1 List UI (files: src/a1/)\n- [ ] A-2 (P2) Review finding (wave UI-1): tidy (files: src/a2/)\n',
   })).join('\n');
-  assert.match(b, /^Ready · 1/m, 'only the normal task is Ready');
+  assert.match(b, /^Stage {9}prototype: get the main path running.*P2\/P3 review findings wait for build/m);
+  assert.doesNotMatch(b, /even when listed Ready/, 'FLOW-94: a finding below P1 is never listed Ready in prototype');
+  assert.match(b, /^Ready · 1$/m, 'only the normal task is Ready');
   assert.match(b, /^Waiting · findings · 1$/m);
   assert.match(b, /^  A-2\s+P2 Review finding \(wave UI-1\): tidy\s+waits for build$/m);
   assert.ok(!b.includes('Cleanup wave'));
@@ -463,12 +462,12 @@ const FLOW_LINE = 'Flow since v1.0.0 · 1 reviews · per review: rounds 2.0 · P
 /** A repo whose one commit is dated `at` and tagged `tag` when given: the flow windows read both dates. */
 const datedRepo = (files: Record<string, string>, at: string, tag?: string) => {
   const root = mkdtempSync(join(tmpdir(), 'cto-brief-'));
+  cpSync(gitTemplate, root, { recursive: true });
   for (const [f, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     writeFileSync(join(root, f), body);
   }
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: root, env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } });
-  git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'init');
   if (tag) git('tag', tag);
