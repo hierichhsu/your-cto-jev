@@ -398,6 +398,10 @@ test('handled: the brain dashboard_done list, or [] when there is none', () => {
 
 test('the full --json output has the field names and value kinds of src/dashboard.fixture.json', () => {
   withShots((root) => {
+    // DASH-68: PRODUCT.md signed, then edited back to draft, so summary.changes has an element whose shape is compared.
+    const product = join(root, 'docs/cto_jev/PRODUCT.md');
+    signDocs(root, 'en', ['docs/cto_jev/PRODUCT.md']);
+    writeFileSync(product, readFileSync(product, 'utf8').replace('Status: approved', 'Status: draft').replace('賣東西給人。', '賣東西給人。\n也收訂金。'));
     const actual = JSON.parse(JSON.stringify(dashboardData(root)));
     const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'src', 'dashboard.fixture.json'), 'utf8'));
     assert.deepEqual(shapeDiffs(fixture, actual), []);
