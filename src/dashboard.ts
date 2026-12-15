@@ -7,7 +7,7 @@ import { baselineMap, gitPath, loadBrain, loadConfig, saveBrain, withBrainLock }
 import { flowIssues, pagesUnder } from './brief.js';
 import { componentUsage, designDocPath, type ComponentUse } from './components.js';
 import { docStatus, featureIndex, FLOW_DIR, loadTasks, openTasks, type FeatureRow, type Task } from './flow.js';
-import { signDocs, signedCopyPath } from './hooks.js';
+import { signDocs, signedCopy, signedDir } from './hooks.js';
 import { detectLang, type Lang } from './i18n.js';
 import { LEFT_ITEM, LEFT_START, reviewEntries, reviewSections } from './metrics.js';
 import { docHash, docName, protectedText, signoffDoc, signoffDocPaths } from './signoff.js';
@@ -91,13 +91,15 @@ function signoffDrafts(root: string, stage: Stage, rows: FeatureRow[], issues: s
     ...rows.map((row) => conceptOf(row.slug)),
     ...(stage === 'build' ? [`${FLOW_DIR}/UX.md`] : []),
   ];
+  let dir: string | undefined | null = null; // one git call per read, and none when nothing is a draft
   return paths.flatMap((path): Draft[] => {
     const text = readOpt(root, path);
     if (text === undefined) return [];
     const status = docStatus(text);
     if (status === 'missing') issues.push(`${path}: no Status line`);
     if (status !== 'draft') return [];
-    const copy = signedCopyPath(root, path);
+    if (dir === null) dir = signedDir(root);
+    const copy = dir === undefined ? undefined : signedCopy(dir, path);
     let before: string | undefined;
     try { before = copy === undefined ? undefined : readFileSync(copy, 'utf8'); } catch { /* never signed here */ }
     // Hashed from the text just read: an edit between two reads would pair the old text with a new hash, and Approve would sign unseen text.

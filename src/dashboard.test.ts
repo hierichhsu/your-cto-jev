@@ -217,8 +217,10 @@ test('DASH-63: a signed copy that cannot be written does not stop the sign, and 
   const path = 'docs/cto_jev/features/orders/CONCEPT.md';
   writeFileSync(join(root, path), SUM_CONCEPT);
   writeFileSync(join(root, '.git', 'cto-signed'), 'a file where the folder would go');
-  assert.deepEqual(signDocs(root, 'en', [path]).signed, [path]);
+  // DASH-65: two docs, so a copy error that broke the loop would leave the second one draft.
+  assert.deepEqual(signDocs(root, 'en', [path, 'docs/cto_jev/PRODUCT.md']).signed, [path, 'docs/cto_jev/PRODUCT.md']);
   assert.match(readFileSync(join(root, path), 'utf8'), /^Status: approved$/m);
+  assert.match(readFileSync(join(root, 'docs/cto_jev/PRODUCT.md'), 'utf8'), /^Status: approved$/m);
   writeFileSync(join(root, path), readFileSync(join(root, path), 'utf8').replace('Status: approved', 'Status: draft'));
   assert.equal(summaryOf(root).previous, false);
 });
