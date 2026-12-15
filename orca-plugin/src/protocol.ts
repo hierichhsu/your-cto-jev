@@ -27,7 +27,10 @@ export type WorktreesOutput = { worktrees: Worktree[] }
 // `cto dashboard --json` (full mode). `--pending` fills only the fields shared with `pending` and `handled`.
 export type Section = { heading: string; line: number; text: string; quote: string | null }
 export type Doc = { path: string; status: string | null; sections: Section[] }
-export type SignoffDraft = { path: string; name: string; status: string; hash: string; text: string }
+export type SignoffChange = { heading: string; change: 'added' | 'changed' | 'removed'; added: string[]; removed: string[] }
+export type SignoffSummary = { previous: boolean; changes: SignoffChange[]; headings: string[]; assumed: string[] }
+// summary is absent from a cto older than this plugin (DASH-63); the card then shows only Show all.
+export type SignoffDraft = { path: string; name: string; status: string; hash: string; text: string; summary?: SignoffSummary }
 export type Found = { file: string; line: number; text: string }
 export type ManualItem = { id: string; feature: string; file: string; line: number; what: string; where: string | null; task: string }
 export type DashboardPending = { signoff: SignoffDraft[]; assumed: Found[]; leftForUser: Found[]; manual: ManualItem[] }
