@@ -1,7 +1,7 @@
 // The full-page view: a custom editor frame that shows one worktree's cto dashboard. It has no file access; the worker reads
 // the data, and Approve is the only write (the worker runs `cto dashboard sign`). Comments go through `item.send`.
 import type {
-  DataGetOutput, Dashboard, Doc, FeatureView, Found, ItemDraft, Lang, ItemSendOutput, ShotReadOutput, SignOutput, TaskView, Worktree, WorktreesOutput,
+  DataGetOutput, Dashboard, Doc, FeatureView, Found, ItemDraft, Lang, ItemSendOutput, ShotReadOutput, SignOutput, SignoffSummary, TaskView, Worktree, WorktreesOutput,
 } from './protocol';
 import { REPLIES, answeredLines } from './protocol';
 
@@ -29,6 +29,8 @@ const TXT = {
     tabs: ['Waiting on you', 'Features', 'Page map', 'Components', 'Product', 'Architecture', 'Screenshots'],
     pending: 'Waiting on sign-off', signNote: 'You sign the version on screen', approve: 'Approve', concept: 'Concept',
     showAll: 'Show all', collapse: 'Collapse', nothing: 'Nothing waiting on you',
+    since: 'Since the last sign-off', same: 'Same text as the last sign-off', noPrevious: 'No earlier sign-off to compare',
+    change: { added: 'Added', changed: 'Changed', removed: 'Removed' }, assumedCount: (n: number) => `Assumed (${n})`, noAssumed: 'No Assumed lines',
     confirm: 'Confirm', problem: 'Problem…', correct: 'Correct', wrong: 'Wrong…', allCorrect: 'All correct',
     fix: 'Fix it', leave: 'Leave it', sent: 'Sent: ',
     tiles: ['Sign-off', 'Checks', 'Assumed', 'Decide'],
@@ -52,6 +54,8 @@ const TXT = {
     tabs: ['待你處理', 'Features', '頁面地圖', '元件', 'Product', 'Architecture', '截圖'],
     pending: '待簽核', signNote: '你簽的是畫面上這一版', approve: 'Approve', concept: 'CONCEPT 內容',
     showAll: '展開全文', collapse: '收合', nothing: '沒有待你處理的事',
+    since: '和上次簽核的版本比', same: '內容和上次簽核的一樣', noPrevious: '沒有上一版可比',
+    change: { added: '新增', changed: '改了', removed: '刪了' }, assumedCount: (n: number) => `Assumed（${n}）`, noAssumed: '沒有 Assumed',
     confirm: '確認', problem: '有問題…', correct: '對', wrong: '不對…', allCorrect: '全部對',
     fix: '要修', leave: '不用修', sent: '已送出：',
     tiles: ['待簽核', '待確認', '假設', '待決定'],
@@ -106,8 +110,11 @@ button.tile:hover:not(:disabled){background:var(--orca-accent);color:var(--orca-
 .sign-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--orca-border);background:var(--orca-muted)}
 .doc{overflow-wrap:anywhere;padding:10px 16px 12px;line-height:1.6}
 .doc>:first-child{margin-top:0}
-.doc.clamp{position:relative;max-height:240px;overflow:hidden}
-.doc.clamp::after{content:'';position:absolute;left:0;right:0;bottom:0;height:56px;background:linear-gradient(transparent,var(--orca-card))}
+.doc.folded{display:none}
+.summary{display:grid;gap:2px;padding:10px 16px;overflow-wrap:anywhere;line-height:1.5}
+.summary b{margin-top:6px}
+.summary b:first-child{margin-top:0}
+.summary .line{padding-left:12px;color:var(--orca-muted-foreground)}
 .expand{display:block;margin:0 16px 10px;background:transparent;border:0;padding:2px 0;color:var(--orca-primary)}
 .expand:hover{background:transparent;color:var(--orca-foreground)}
 .doc h2,.doc h3,.doc h4{font-weight:600;line-height:1.35}
@@ -248,8 +255,6 @@ const markdown = (text: string, dropTitle = false): HTMLElement[] => {
   }
   return out;
 };
-// A sign-off doc with more blocks than this starts folded behind Show all.
-const FOLD_BLOCKS = 10;
 // Cards of a feature show only what is not done yet; cto's `(files: …)` notes are noise here.
 const taskText = (task: TaskView): string => task.text.replace(/\s*\([a-z]+:[^)]*\)/g, '');
 
@@ -684,7 +689,25 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
     return shown.length > 0 ? shown : [make('div', t().nothing, 'nothing', 'notice')];
   };
 
-  // The sign-off cards: each draft's full text, and its Approve in the foot. Absent when nothing waits for sign-off.
+  // What a sign-off card shows before the full text: the changes since the last sign-off, then the Assumed lines.
+  const summaryBox = (sum: SignoffSummary): HTMLElement => {
+    const L = t();
+    const box = make('div', '', 'summary', 'summary');
+    if (!sum.previous) box.append(make('b', L.noPrevious), ...sum.headings.map((h) => make('div', h)));
+    else if (sum.changes.length === 0) box.append(make('b', L.same));
+    else {
+      box.append(make('b', L.since));
+      for (const c of sum.changes) {
+        box.append(make('div', `${L.change[c.change]} ${c.heading}`, '', 'change'),
+          ...c.added.map((l) => make('div', `+ ${l}`, '', 'line added')), ...c.removed.map((l) => make('div', `− ${l}`, '', 'line removed')));
+      }
+    }
+    const assumed = sum.assumed.map((l) => l.trim().replace(/^-\s+/, '').replace(/^Assumed:\s*/, ''));
+    box.append(make('b', assumed.length ? L.assumedCount(assumed.length) : L.noAssumed), ...assumed.map((l) => make('div', l, '', 'line')));
+    return box;
+  };
+
+  // The sign-off cards: each draft's summary, its full text behind Show all, and its Approve in the foot. Absent when nothing waits for sign-off.
   const pendingSection = (d: Dashboard): HTMLElement | null => {
     const drafts = d.pending?.signoff ?? [];
     if (drafts.length === 0) return null;
@@ -695,14 +718,11 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
       const card = make('div', '', '', 'sign');
       const head = make('div', '', '', 'sign-head');
       head.append(make('b', `${s.name} · ${s.status}`), make('span', s.path, '', 'muted'));
-      const blocks = markdown(s.text, true);
-      const fold = blocks.length > FOLD_BLOCKS;
       const ek = `${id}|${s.path}`;
-      const doc = make('div', '', '', fold && !expanded.has(ek) ? 'doc clamp' : 'doc');
-      doc.append(...blocks);
-      // Outside the clamped box, so the fold never hides its own button.
-      const more = fold ? make('button', expanded.has(ek) ? L.collapse : L.showAll, 'expand', 'expand') : null;
-      more?.addEventListener('click', () => {
+      const doc = make('div', '', '', expanded.has(ek) ? 'doc' : 'doc folded');
+      doc.append(...markdown(s.text, true));
+      const more = make('button', expanded.has(ek) ? L.collapse : L.showAll, 'expand', 'expand');
+      more.addEventListener('click', () => {
         if (!expanded.delete(ek)) expanded.add(ek);
         draw();
       });
@@ -717,7 +737,7 @@ export async function mountEditor(root: HTMLElement, frame: Frame): Promise<void
         foot.append(make('div', L.changed, 'stale', 'error'), reread);
       }
       foot.append(btn);
-      card.append(head, doc, ...(more ? [more] : []), foot);
+      card.append(head, ...(s.summary ? [summaryBox(s.summary)] : []), more, doc, foot);
       sec.append(card);
     }
     return sec;

@@ -7,7 +7,7 @@ import { baselineMap, gitPath, loadBrain, loadConfig, saveBrain, withBrainLock }
 import { flowIssues, pagesUnder } from './brief.js';
 import { componentUsage, designDocPath, type ComponentUse } from './components.js';
 import { docStatus, featureIndex, FLOW_DIR, loadTasks, openTasks, type FeatureRow, type Task } from './flow.js';
-import { signDocs } from './hooks.js';
+import { signDocs, signedCopy, signedDir } from './hooks.js';
 import { detectLang, type Lang } from './i18n.js';
 import { LEFT_ITEM, LEFT_START, reviewEntries, reviewSections } from './metrics.js';
 import { docHash, docName, protectedText, signoffDoc, signoffDocPaths } from './signoff.js';
@@ -25,7 +25,9 @@ const SHOT_PNG = /^(\d+)-(\d+)\.png$/;
 type Stage = 'prototype' | 'build';
 export interface Section { heading: string; line: number; text: string; quote: string | null }
 export interface Doc { path: string; status: string | null; sections: Section[] }
-export interface Draft { path: string; name: string; status: string; hash: string; text: string }
+export interface Change { heading: string; change: 'added' | 'changed' | 'removed'; added: string[]; removed: string[] }
+export interface Summary { previous: boolean; changes: Change[]; headings: string[]; assumed: string[] }
+export interface Draft { path: string; name: string; status: string; hash: string; text: string; summary: Summary }
 export interface Found { file: string; line: number; text: string }
 export interface Manual { id: string; feature: string; file: string; line: number; what: string; where: string | null; task: string }
 export interface Pending { signoff: Draft[]; assumed: Found[]; leftForUser: Found[]; manual: Manual[] }
@@ -89,14 +91,59 @@ function signoffDrafts(root: string, stage: Stage, rows: FeatureRow[], issues: s
     ...rows.map((row) => conceptOf(row.slug)),
     ...(stage === 'build' ? [`${FLOW_DIR}/UX.md`] : []),
   ];
+  let dir: string | undefined | null = null; // one git call per read, and none when nothing is a draft
   return paths.flatMap((path): Draft[] => {
     const text = readOpt(root, path);
     if (text === undefined) return [];
     const status = docStatus(text);
     if (status === 'missing') issues.push(`${path}: no Status line`);
+    if (status !== 'draft') return [];
+    if (dir === null) dir = signedDir(root);
+    const copy = dir === undefined ? undefined : signedCopy(dir, path);
+    let before: string | undefined;
+    try { before = copy === undefined ? undefined : readFileSync(copy, 'utf8'); } catch { /* never signed here */ }
     // Hashed from the text just read: an edit between two reads would pair the old text with a new hash, and Approve would sign unseen text.
-    return status === 'draft' ? [{ path, name: docName(path), status, hash: createHash('sha256').update(protectedText(text)).digest('hex'), text }] : [];
+    return [{ path, name: docName(path), status, hash: createHash('sha256').update(protectedText(text)).digest('hex'), text, summary: signoffSummary(before, text) }];
   });
+}
+
+/** `## ` sections of a doc, each its trimmed non-blank lines; what comes before the first one (title, Status line) is left out. */
+function sectionsOf(text: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  let cur: string[] | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const h = /^##\s+(.*?)\s*$/.exec(line);
+    if (h) out.set(h[1], (cur = out.get(h[1]) ?? []));
+    else if (cur && line.trim()) cur.push(line.trim());
+  }
+  return out;
+}
+
+/** Lines of `a` left after taking out one copy of each line of `b`: a repeated line counts as many times as it appears. */
+function minus(a: string[], b: string[]): string[] {
+  const left = [...b];
+  return a.filter((l) => { const i = left.indexOf(l); if (i < 0) return true; left.splice(i, 1); return false; });
+}
+
+/** What the sign-off card shows before the full text: the sections changed since the signed copy, and the Assumed lines. */
+export function signoffSummary(before: string | undefined, text: string): Summary {
+  const now = sectionsOf(text);
+  const assumed = text.split(/\r?\n/).filter((l) => /^\s*(?:-\s+)?Assumed:/.test(l));
+  const headings = [...now.keys()];
+  if (before === undefined) return { previous: false, changes: [], headings, assumed };
+  const old = sectionsOf(before);
+  const changes: Change[] = [];
+  for (const [heading, lines] of now) {
+    const was = old.get(heading);
+    if (was === undefined) changes.push({ heading, change: 'added', added: lines, removed: [] });
+    else {
+      const added = minus(lines, was);
+      const removed = minus(was, lines);
+      if (added.length || removed.length) changes.push({ heading, change: 'changed', added, removed });
+    }
+  }
+  for (const [heading, lines] of old) if (!now.has(heading)) changes.push({ heading, change: 'removed', added: [], removed: lines });
+  return { previous: true, changes, headings, assumed };
 }
 
 /** `Assumed:` lines (after a list marker and indent) in the docs still open. CONCEPT is skipped in prototype. */

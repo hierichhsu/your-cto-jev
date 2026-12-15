@@ -690,21 +690,47 @@ test('numbered lines become an ol, and an unknown paragraph is muted', async () 
   assert.deepEqual(empty.map((el) => el.textContent), ['unknown']);
 });
 
-test('the sign-off card drops the doc title and folds a doc past 10 blocks behind Show all', async () => {
-  const blocks = (n: number) => ['# PRODUCT', 'Status: draft', ...Array.from({ length: n }, (_, i) => `## s${i}`)].join('\n');
-  const short = await open({ reply: signText(blocks(10)) });
-  assert.ok(short.callsOf('data.get').length > 0);
-  assert.ok(!short.root.one('pending').tags('h2').some((h) => h.textContent === 'PRODUCT'), 'the card head names the doc already');
-  assert.equal(short.root.all('expand').length, 0);
-  assert.ok(!flat(short.root).some((el) => cls(el).includes('clamp')));
+const docFolded = (root: FakeEl) => flat(root.one('pending')).filter((el) => cls(el).includes('doc')).map((el) => cls(el).includes('folded'));
 
-  const long = await open({ reply: signText(blocks(11)) });
-  assert.ok(long.callsOf('data.get').length > 0);
-  assert.equal(long.root.one('expand').textContent, 'Show all');
-  assert.ok(flat(long.root).some((el) => cls(el).includes('clamp')));
-  await long.root.one('expand').press();
-  assert.equal(long.root.one('expand').textContent, 'Collapse');
-  assert.ok(!flat(long.root).some((el) => cls(el).includes('clamp')));
+test('DASH-64: the sign-off card folds even a short doc behind Show all, and drops the doc title', async () => {
+  const { root, callsOf } = await open({ reply: signText('# PRODUCT\nStatus: draft\n## s0') });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.ok(!root.one('pending').tags('h2').some((h) => h.textContent === 'PRODUCT'), 'the card head names the doc already');
+  assert.equal(root.one('expand').textContent, 'Show all');
+  assert.deepEqual(docFolded(root), [true]);
+  await root.one('expand').press();
+  assert.equal(root.one('expand').textContent, 'Collapse');
+  assert.deepEqual(docFolded(root), [false]);
+  await root.one('expand').press();
+  assert.deepEqual(docFolded(root), [true]);
+});
+
+const summaryReply = (summary: unknown) => pendingReply([{ path: 'docs/cto_jev/PRODUCT.md', name: 'product', status: 'draft', hash: 'h', text: '## a\nx', summary }]);
+const summaryLines = (root: FakeEl) => flat(root.one('summary')).filter((el) => el.children.length === 0).map((el) => el.textContent);
+
+test('DASH-64: the summary lists the changes since the last sign-off and the Assumed lines', async () => {
+  const { root, callsOf } = await open({ reply: summaryReply({
+    previous: true, changes: [{ heading: '商業規則', change: 'changed', added: ['x'], removed: ['y'] }], headings: ['商業規則'], assumed: ['- Assumed: A', 'Assumed: B'],
+  }) });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.deepEqual(summaryLines(root), ['Since the last sign-off', 'Changed 商業規則', '+ x', '− y', 'Assumed (2)', 'A', 'B']);
+});
+
+test('DASH-64: with no earlier sign-off the summary lists every heading; no changes and no Assumed say so', async () => {
+  const first = await open({ reply: summaryReply({ previous: false, changes: [], headings: ['目的', '商業規則'], assumed: [] }) });
+  assert.ok(first.callsOf('data.get').length > 0);
+  assert.deepEqual(summaryLines(first.root), ['No earlier sign-off to compare', '目的', '商業規則', 'No Assumed lines']);
+  const same = await open({ reply: summaryReply({ previous: true, changes: [], headings: ['目的'], assumed: [] }) });
+  assert.ok(same.callsOf('data.get').length > 0);
+  assert.deepEqual(summaryLines(same.root), ['Same text as the last sign-off', 'No Assumed lines']);
+});
+
+test('DASH-64: a draft without a summary (an older cto) still gets Show all and Approve', async () => {
+  const { root, callsOf } = await open({ reply: signText('## a\nx') });
+  assert.ok(callsOf('data.get').length > 0);
+  assert.equal(root.all('summary').length, 0);
+  assert.equal(root.one('expand').textContent, 'Show all');
+  assert.equal(root.one('approve').textContent, 'Approve');
 });
 
 test('only the first Status: line is cto metadata; a later "Status: draft means" line stays in the sign-off text', async () => {

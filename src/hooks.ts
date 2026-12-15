@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { hooksDir, wiredAgents } from './setup.js';
@@ -1493,6 +1493,25 @@ async function signoffReply(input: PromptInput, { root, lang, now }: Env): Promi
   return signDocs(root, lang, files).out;
 }
 
+/**
+ * The folder of signed-doc copies the dashboard's summary compares against: under the git dir, so each worktree has its own and
+ * it is never committed; one file per doc (`signedCopy`), so two docs signed at once cannot overwrite each other. Undefined
+ * outside a git repo.
+ */
+export function signedDir(root: string): string | undefined {
+  try {
+    return join(execFileSync(gitPath(), ['rev-parse', '--absolute-git-dir'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(), 'cto-signed');
+  } catch { return undefined; }
+}
+export const signedCopy = (dir: string, doc: string) => join(dir, encodeURIComponent(doc));
+
+/** Best effort: a copy that cannot be written only leaves the next summary without an earlier version. */
+function keepSigned(root: string, doc: string, text: string): void {
+  const dir = signedDir(root);
+  if (dir === undefined) return;
+  try { mkdirSync(dir, { recursive: true }); writeFileSync(signedCopy(dir, doc), text); } catch { /* no earlier version next time */ }
+}
+
 /** Sets every file to approved, or none when one is no longer a draft; the output in the given hook event's shape. */
 export function signDocs(root: string, lang: Lang, files: string[], event?: string): { signed: string[]; out: HookOutput } {
   // Jev took a while: sign only if every file is still a draft now.
@@ -1505,6 +1524,7 @@ export function signDocs(root: string, lang: Lang, files: string[], event?: stri
       if (docStatus(next) !== 'approved') throw new Error(`no plain Status line in ${f}`);
       writeFileSync(join(root, f), next);
       signed.push(f);
+      keepSigned(root, f, next);
     });
   } catch {
     return { signed, out: promptOutput(undefined, t(lang, 'signoff_partial', { signed: signed.join(', ') || '-', unsigned: files.slice(signed.length).join(', ') }), event) };
