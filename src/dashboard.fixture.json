@@ -14,7 +14,13 @@
         "name": "product",
         "status": "draft",
         "hash": "3f1c9a0e5b7d2c4e8a6f1b3d5c7e9a0b2d4f6e8a1c3b5d7f9e0a2c4b6d8f0e1a",
-        "text": "# 產品\n\nStatus: draft\n\n## 一句話\nAssumed: 使用者是店家\n賣東西給人。\n"
+        "text": "# 產品\n\nStatus: draft\n\n## 一句話\nAssumed: 使用者是店家\n賣東西給人。\n",
+        "summary": {
+          "previous": true,
+          "changes": [{ "heading": "一句話", "change": "changed", "added": ["也收訂金。"], "removed": [] }],
+          "headings": ["一句話"],
+          "assumed": ["Assumed: 使用者是店家"]
+        }
       }
     ],
     "assumed": [

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { loadBrain, saveKeeping } from './brain.js';
 import { AGENT_MARKERS, dashboardData, dashboardDone, dashboardSign, shotsDir } from './dashboard.js';
+import { signDocs } from './hooks.js';
 import { docHash } from './signoff.js';
 
 process.env.APPDATA = mkdtempSync(join(tmpdir(), 'cto-home-')); // never read the user's real keys and prefs
@@ -175,6 +176,53 @@ test('pending.signoff: draft docs in order PRODUCT, CONCEPT, UX; name, hash and 
   assert.equal(s[1].status, 'draft');
   assert.equal(s[1].hash, docHash(root, s[1].path));
   assert.equal(s[1].text, CONCEPT);
+});
+
+const SUM_CONCEPT = '# orders\n\nStatus: draft\n\n## 目的\n下單\n\n## 商業規則\n- 舊規則\n- Assumed: A\n\n## 不做的事\n- 不做退款\n';
+const summaryOf = (root: string) => dashboardData(root).pending!.signoff.find((x) => x.path === 'docs/cto_jev/features/orders/CONCEPT.md')!.summary;
+
+test('DASH-63: the summary of a doc never signed has no previous, every heading and its Assumed lines', () => {
+  const root = richRepo();
+  writeFileSync(join(root, 'docs/cto_jev/features/orders/CONCEPT.md'), SUM_CONCEPT);
+  assert.deepEqual(summaryOf(root), { previous: false, changes: [], headings: ['目的', '商業規則', '不做的事'], assumed: ['- Assumed: A'] });
+});
+
+test('DASH-63: after a sign, the summary lists the sections added, changed and removed since the signed copy', () => {
+  const root = richRepo();
+  const path = 'docs/cto_jev/features/orders/CONCEPT.md';
+  writeFileSync(join(root, path), SUM_CONCEPT);
+  assert.deepEqual(signDocs(root, 'en', [path]).signed, [path]);
+  writeFileSync(join(root, path), readFileSync(join(root, path), 'utf8').replace('Status: approved', 'Status: draft'));
+  assert.equal(summaryOf(root).previous, true);
+  assert.deepEqual(summaryOf(root).changes, [], 'only the Status line changed');
+  writeFileSync(join(root, path), '# orders\n\nStatus: draft\n\n## 目的\n下單\n\n## 商業規則\n- 舊規則\n- Assumed: A\n- 新規則\n\n## 頁面\n- `/orders`\n');
+  assert.deepEqual(summaryOf(root).changes, [
+    { heading: '商業規則', change: 'changed', added: ['- 新規則'], removed: [] },
+    { heading: '頁面', change: 'added', added: ['- `/orders`'], removed: [] },
+    { heading: '不做的事', change: 'removed', added: [], removed: ['- 不做退款'] },
+  ]);
+});
+
+test('DASH-63: a repeated line counts by number of times: a second copy of a line is an added line', () => {
+  const root = richRepo();
+  const path = 'docs/cto_jev/features/orders/CONCEPT.md';
+  writeFileSync(join(root, path), SUM_CONCEPT);
+  signDocs(root, 'en', [path]);
+  writeFileSync(join(root, path), SUM_CONCEPT.replace('- 舊規則\n', '- 舊規則\n- 舊規則\n'));
+  assert.deepEqual(summaryOf(root).changes, [{ heading: '商業規則', change: 'changed', added: ['- 舊規則'], removed: [] }]);
+});
+
+test('DASH-63: a signed copy that cannot be written does not stop the sign, and the summary has no previous', () => {
+  const root = richRepo();
+  const path = 'docs/cto_jev/features/orders/CONCEPT.md';
+  writeFileSync(join(root, path), SUM_CONCEPT);
+  writeFileSync(join(root, '.git', 'cto-signed'), 'a file where the folder would go');
+  // DASH-65: two docs, so a copy error that broke the loop would leave the second one draft.
+  assert.deepEqual(signDocs(root, 'en', [path, 'docs/cto_jev/PRODUCT.md']).signed, [path, 'docs/cto_jev/PRODUCT.md']);
+  assert.match(readFileSync(join(root, path), 'utf8'), /^Status: approved$/m);
+  assert.match(readFileSync(join(root, 'docs/cto_jev/PRODUCT.md'), 'utf8'), /^Status: approved$/m);
+  writeFileSync(join(root, path), readFileSync(join(root, path), 'utf8').replace('Status: approved', 'Status: draft'));
+  assert.equal(summaryOf(root).previous, false);
 });
 
 test('pending.signoff: prototype drops UX.md', () => {
@@ -350,6 +398,10 @@ test('handled: the brain dashboard_done list, or [] when there is none', () => {
 
 test('the full --json output has the field names and value kinds of src/dashboard.fixture.json', () => {
   withShots((root) => {
+    // DASH-68: PRODUCT.md signed, then edited back to draft, so summary.changes has an element whose shape is compared.
+    const product = join(root, 'docs/cto_jev/PRODUCT.md');
+    signDocs(root, 'en', ['docs/cto_jev/PRODUCT.md']);
+    writeFileSync(product, readFileSync(product, 'utf8').replace('Status: approved', 'Status: draft').replace('賣東西給人。', '賣東西給人。\n也收訂金。'));
     const actual = JSON.parse(JSON.stringify(dashboardData(root)));
     const fixture = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'src', 'dashboard.fixture.json'), 'utf8'));
     assert.deepEqual(shapeDiffs(fixture, actual), []);
